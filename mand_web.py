@@ -125,7 +125,7 @@ if final_text:
 
     try:
         res = client.chat.completions.create(
-            model=""openai/gpt-oss-20b"",
+            model="openai/gpt-oss-20b",
             messages=api_messages,
             timeout=15.0,
         )
