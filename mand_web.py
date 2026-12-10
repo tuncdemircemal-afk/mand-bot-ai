@@ -125,7 +125,7 @@ if final_text:
 
     try:
         res = client.chat.completions.create(
-            model="llama-3.1-8b-instant",
+            model="GROQ_PANELINDEKI_AKTIF_MODEL_ADI",
             messages=api_messages,
             timeout=15.0,
         )
