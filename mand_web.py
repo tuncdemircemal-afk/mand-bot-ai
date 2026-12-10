@@ -10,7 +10,7 @@ import streamlit as st
 API_KEY = (
     st.secrets.get("GROQ_API_KEY")
     or os.getenv("GROQ_API_KEY")
-    or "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"
+    or ""
 )
 
 client = OpenAI(base_url="https://api.groq.com/openai/v1", api_key=API_KEY)
@@ -147,11 +147,14 @@ if final_text:
         st.session_state.messages.append({"role": "assistant", "content": ans})
 
         if ans:
-            mp3_fp = io.BytesIO()
-            tts = gTTS(text=ans, lang="en")
-            tts.write_to_fp(mp3_fp)
-            mp3_fp.seek(0)
-            st.session_state.audio_queue = mp3_fp.read()
+            try:
+                mp3_fp = io.BytesIO()
+                tts = gTTS(text=ans, lang="en")
+                tts.write_to_fp(mp3_fp)
+                mp3_fp.seek(0)
+                st.session_state.audio_queue = mp3_fp.read()
+            except Exception:
+                st.session_state.audio_queue = None
 
         st.rerun()
 
