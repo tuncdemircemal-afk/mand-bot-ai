@@ -16,7 +16,7 @@ st.set_page_config(page_title="AIVA | AI Mentor", page_icon="🌐", layout="wide
 MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
 # Yeni anahtarını tırnakların arasına yapıştır
-GEMINI_API_KEY = "BURAYA_ANAHTARINI_YAPISTIR"
+GEMINI_API_KEY = "AQ.Ab8RN6LJKwRtmWBtfQcEQ9nFIPE3T7ZrCBnWf4iQh0Nck9wBWQ"
 
 
 # ====================== GEMINI CLIENT ======================
