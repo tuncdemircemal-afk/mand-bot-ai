@@ -3,61 +3,73 @@ import io
 import os
 import uuid
 from datetime import datetime
-from audio_recorder_streamlit import audio_recorder
-from gtts import gTTS
-from openai import OpenAI
+
 import streamlit as st
+from audio_recorder_streamlit import audio_recorder
+from google import genai
+from google.genai import errors, types
+from gtts import gTTS
+
+st.set_page_config(page_title="AIVA | AI Mentor", page_icon="🌐", layout="wide")
+
+# gemini-2.0-flash 1 Haziran 2026'da kapatıldı
+MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+
 
 # ====================== GEMINI CLIENT ======================
+def read_api_key():
+    try:
+        key = st.secrets.get("GEMINI_API_KEY")
+    except FileNotFoundError:  # secrets.toml yoksa ortam değişkenine bak
+        key = None
+    key = key or os.getenv("GEMINI_API_KEY") or ""
+    # Kopyalarken kalan boşluk / tırnaklar da kimlik hatasına yol açar
+    return key.strip().strip("\"'").strip()
+
+
 def get_client():
-    api_key = (
-        st.secrets.get("GEMINI_API_KEY")
-        or os.getenv("GEMINI_API_KEY")
-        or ""
-    )
+    api_key = read_api_key()
     if not api_key:
         st.error("GEMINI_API_KEY bulunamadı! secrets.toml dosyasını kontrol et.")
         st.stop()
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30_000))
 
-    return OpenAI(
-        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-        api_key=api_key
-    )
 
-# Google GenAI client (STT için)
-def get_genai_client():
-    api_key = (
-        st.secrets.get("GEMINI_API_KEY")
-        or os.getenv("GEMINI_API_KEY")
-        or ""
-    )
-    if not api_key:
-        return None
-    try:
-        from google import genai
-        return genai.Client(api_key=api_key)
-    except ImportError:
-        st.warning("`google-genai` yüklü değil. `pip install google-genai` yap.")
-        return None
+def explain_error(e):
+    text = str(e)
+    if isinstance(e, errors.APIError):
+        if e.code in (401, 403) or "API key" in text or "API_KEY" in text:
+            return (
+                f"API anahtarı reddedildi ({e.code}). AI Studio'dan yeni bir anahtar "
+                f"oluşturup secrets.toml'a yapıştır, sonra uygulamayı yeniden başlat.\n\n{text}"
+            )
+        if e.code == 404:
+            return f"Model bulunamadı: {MODEL_NAME}\n\n{text}"
+        if e.code == 429:
+            return f"Kota / istek limiti doldu, biraz sonra tekrar dene.\n\n{text}"
+    return f"Hata: {text}"
 
-MODEL_NAME = "gemini-2.0-flash"
 
 # ====================== SESSION STATE ======================
 def init_session_state():
-    if "chats" not in st.session_state:
-        st.session_state.chats = {}
-    if "current_chat_id" not in st.session_state:
-        st.session_state.current_chat_id = None
-    if "audio_queue" not in st.session_state:
-        st.session_state.audio_queue = None
-    if "last_audio_hash" not in st.session_state:
-        st.session_state.last_audio_hash = None
-    if "pending_tts" not in st.session_state:
-        st.session_state.pending_tts = None
-    if "level" not in st.session_state:
-        st.session_state.level = "B1"
+    defaults = {
+        "chats": {},
+        "current_chat_id": None,
+        "audio_queue": None,
+        "last_audio_hash": None,
+        "pending_tts": None,
+        "level": "B1",
+    }
+    for name, value in defaults.items():
+        if name not in st.session_state:
+            st.session_state[name] = value
 
-init_session_state()
+
+def reset_audio_state():
+    # last_audio_hash bilerek korunuyor: yoksa eski ses kaydı tekrar gönderilir
+    st.session_state.audio_queue = None
+    st.session_state.pending_tts = None
+
 
 def create_new_chat():
     chat_id = str(uuid.uuid4())[:8]
@@ -65,40 +77,39 @@ def create_new_chat():
         "title": "New Chat",
         "messages": [],
         "stats": {"total_words": 0, "mistakes": 0},
-        "created": datetime.now().strftime("%d.%m %H:%M")
+        "created": datetime.now().strftime("%d.%m %H:%M"),
     }
     st.session_state.current_chat_id = chat_id
-    st.session_state.audio_queue = None
-    st.session_state.last_audio_hash = None
-    st.session_state.pending_tts = None
+    reset_audio_state()
     return chat_id
 
-if st.session_state.current_chat_id is None or st.session_state.current_chat_id not in st.session_state.chats:
+
+init_session_state()
+
+if st.session_state.current_chat_id not in st.session_state.chats:
     create_new_chat()
 
 current = st.session_state.chats[st.session_state.current_chat_id]
 
 # ====================== UI ======================
-st.set_page_config(page_title="AIVA | AI Mentor", page_icon="🌐", layout="wide")
-
 st.markdown("""
     <style>
     .stApp { background-color: #0b0f19; color: #e2e8f0; }
     .stSidebar { background-color: #111827 !important; border-right: 1px solid #1f2937; }
-    
+
     .metric-card {
         background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
-        padding: 14px 16px; border-radius: 12px; 
+        padding: 14px 16px; border-radius: 12px;
         border: 1px solid #3b82f6; margin-bottom: 12px;
         font-size: 14px;
     }
-    
+
     .aiva-avatar {
-        width: 58px; height: 58px; 
+        width: 58px; height: 58px;
         background: radial-gradient(circle, #3b82f6 0%, #1d4ed8 100%);
-        border-radius: 50%; margin: 0 auto 8px; 
+        border-radius: 50%; margin: 0 auto 8px;
         display: flex; align-items: center; justify-content: center;
-        box-shadow: 0 0 18px rgba(59, 130, 246, 0.45); 
+        box-shadow: 0 0 18px rgba(59, 130, 246, 0.45);
         font-size: 28px;
     }
 
@@ -107,7 +118,7 @@ st.markdown("""
         font-size: 13.5px !important;
         padding: 0.45rem 0.75rem !important;
     }
-    
+
     button[kind="secondary"] {
         background-color: transparent !important;
         border: 1px solid #374151 !important;
@@ -118,7 +129,7 @@ st.markdown("""
         border-color: #ef4444 !important;
         color: #f87171 !important;
     }
-    
+
     button[kind="primary"] {
         background: linear-gradient(135deg, #1e40af 0%, #1d4ed8 100%) !important;
         border: 1px solid #3b82f6 !important;
@@ -157,9 +168,7 @@ with st.sidebar:
         current["messages"] = []
         current["stats"] = {"total_words": 0, "mistakes": 0}
         current["title"] = "New Chat"
-        st.session_state.audio_queue = None
-        st.session_state.last_audio_hash = None
-        st.session_state.pending_tts = None
+        reset_audio_state()
         st.rerun()
 
     st.divider()
@@ -168,29 +177,27 @@ with st.sidebar:
     sorted_chats = sorted(
         st.session_state.chats.items(),
         key=lambda x: x[1]["created"],
-        reverse=True
+        reverse=True,
     )
 
     for chat_id, chat in sorted_chats:
         is_active = chat_id == st.session_state.current_chat_id
         cols = st.columns([0.82, 0.18])
-        
+
         with cols[0]:
             title = chat["title"]
             if len(title) > 26:
                 title = title[:24] + "…"
-            
+
             if st.button(
                 title,
                 key=f"select_{chat_id}",
                 use_container_width=True,
                 type="primary" if is_active else "secondary",
-                help=f"Created: {chat['created']}"
+                help=f"Created: {chat['created']}",
             ):
                 st.session_state.current_chat_id = chat_id
-                st.session_state.audio_queue = None
-                st.session_state.last_audio_hash = None
-                st.session_state.pending_tts = None
+                reset_audio_state()
                 st.rerun()
 
         with cols[1]:
@@ -223,7 +230,7 @@ audio_bytes = audio_recorder(
     text="",
     icon_size="2x",
     pause_threshold=2.5,
-    key="audio_recorder"
+    key="audio_recorder",
 )
 
 user_query = st.chat_input("Message AIVA...")
@@ -237,33 +244,25 @@ if audio_bytes is not None:
     if audio_hash != st.session_state.last_audio_hash:
         st.session_state.last_audio_hash = audio_hash
 
-        genai_client = get_genai_client()
-        if genai_client:
-            try:
-                from google.genai import types
+        try:
+            client = get_client()
+            with st.spinner("Sesini dinliyorum..."):
+                response = client.models.generate_content(
+                    model=MODEL_NAME,
+                    contents=[
+                        "Transcribe the spoken English exactly. Output ONLY the transcribed text, nothing else. If the audio is silent or unclear, return an empty string.",
+                        types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav"),
+                    ],
+                )
+            transcribed = (response.text or "").strip()
 
-                with st.spinner("Sesini dinliyorum..."):
-                    response = genai_client.models.generate_content(
-                        model="gemini-2.0-flash",
-                        contents=[
-                            "Transcribe the spoken English exactly. Output ONLY the transcribed text, nothing else. If the audio is silent or unclear, return an empty string.",
-                            types.Part.from_bytes(
-                                data=audio_bytes,
-                                mime_type="audio/wav"
-                            )
-                        ]
-                    )
-                    transcribed = (response.text or "").strip()
-
-                if transcribed:
-                    final_text = transcribed
-                    st.toast(f"🎤 Duyduğum: {transcribed[:60]}{'...' if len(transcribed) > 60 else ''}", icon="🗣️")
-                else:
-                    st.warning("Ses algılanamadı veya çok kısa.")
-            except Exception as e:
-                st.error(f"Ses tanıma hatası: {e}")
-        else:
-            st.error("google-genai kütüphanesi yok. Terminalde çalıştır: `pip install google-genai`")
+            if transcribed:
+                final_text = transcribed
+                st.toast(f"🎤 Duyduğum: {transcribed[:60]}{'...' if len(transcribed) > 60 else ''}", icon="🗣️")
+            else:
+                st.warning("Ses algılanamadı veya çok kısa.")
+        except Exception as e:
+            st.error(explain_error(e))
 
 # ---------- YAZILI MESAJ ----------
 if user_query and user_query.strip():
@@ -271,11 +270,7 @@ if user_query and user_query.strip():
 
 # ---------- LLM CEVABI ----------
 if final_text:
-    current["stats"]["total_words"] += len(final_text.split())
     current["messages"].append({"role": "user", "content": final_text})
-
-    if current["title"] == "New Chat":
-        current["title"] = final_text[:40] + ("..." if len(final_text) > 40 else "")
 
     system_prompt = (
         f"You are AIVA, a professional English mentor. Adapt to {st.session_state.level} level. "
@@ -284,17 +279,23 @@ if final_text:
         "and end your response with [MISTAKES: N] where N is the count of mistakes in the user's message (0 if none)."
     )
 
-    api_messages = [{"role": "system", "content": system_prompt}] + current["messages"][-10:]
+    history = [
+        types.Content(
+            role="model" if m["role"] == "assistant" else "user",
+            parts=[types.Part.from_text(text=m["content"])],
+        )
+        for m in current["messages"][-11:]
+    ]
 
     try:
         client = get_client()
         with st.spinner("AIVA düşünüyor..."):
-            res = client.chat.completions.create(
+            res = client.models.generate_content(
                 model=MODEL_NAME,
-                messages=api_messages,
-                timeout=25.0,
+                contents=history,
+                config=types.GenerateContentConfig(system_instruction=system_prompt),
             )
-        raw_ans = res.choices[0].message.content or ""
+        raw_ans = res.text or ""
 
         mistake_count = 0
         ans = raw_ans
@@ -302,31 +303,33 @@ if final_text:
             start = raw_ans.rfind("[MISTAKES:")
             end = raw_ans.find("]", start)
             if end != -1:
-                tag = raw_ans[start:end + 1]
-                num_part = "".join(ch for ch in tag if ch.isdigit())
+                num_part = "".join(ch for ch in raw_ans[start:end + 1] if ch.isdigit())
                 if num_part:
                     mistake_count = int(num_part)
                 ans = (raw_ans[:start] + raw_ans[end + 1:]).strip()
 
+        if not ans:
+            raise ValueError("Model boş cevap döndürdü, tekrar dene.")
+
+        current["stats"]["total_words"] += len(final_text.split())
         current["stats"]["mistakes"] += mistake_count
         current["messages"].append({"role": "assistant", "content": ans})
+        if current["title"] == "New Chat":
+            current["title"] = final_text[:40] + ("..." if len(final_text) > 40 else "")
 
-        if ans:
-            st.session_state.pending_tts = ans
-
+        st.session_state.pending_tts = ans
         st.rerun()
 
     except Exception as e:
-        st.error(f"Hata: {e}")
+        current["messages"].pop()  # cevapsız mesaj geçmişte kalmasın
+        st.error(explain_error(e))
 
 # ---------- TTS ----------
 if st.session_state.pending_tts:
     try:
         mp3_fp = io.BytesIO()
-        tts = gTTS(text=st.session_state.pending_tts, lang="en")
-        tts.write_to_fp(mp3_fp)
-        mp3_fp.seek(0)
-        st.session_state.audio_queue = mp3_fp.read()
+        gTTS(text=st.session_state.pending_tts, lang="en").write_to_fp(mp3_fp)
+        st.session_state.audio_queue = mp3_fp.getvalue()
     except Exception:
         st.session_state.audio_queue = None
     finally:
