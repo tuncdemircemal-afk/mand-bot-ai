@@ -15,22 +15,15 @@ st.set_page_config(page_title="AIVA | AI Mentor", page_icon="🌐", layout="wide
 # gemini-2.0-flash 1 Haziran 2026'da kapatıldı
 MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
+# Yeni anahtarını tırnakların arasına yapıştır
+GEMINI_API_KEY = "BURAYA_ANAHTARINI_YAPISTIR"
+
 
 # ====================== GEMINI CLIENT ======================
-def read_api_key():
-    try:
-        key = st.secrets.get("GEMINI_API_KEY")
-    except FileNotFoundError:  # secrets.toml yoksa ortam değişkenine bak
-        key = None
-    key = key or os.getenv("GEMINI_API_KEY") or ""
-    # Kopyalarken kalan boşluk / tırnaklar da kimlik hatasına yol açar
-    return key.strip().strip("\"'").strip()
-
-
 def get_client():
-    api_key = read_api_key()
-    if not api_key:
-        st.error("GEMINI_API_KEY bulunamadı! secrets.toml dosyasını kontrol et.")
+    api_key = GEMINI_API_KEY.strip()
+    if not api_key or api_key.startswith("BURAYA"):
+        st.error("Kodun başındaki GEMINI_API_KEY satırına anahtarını yapıştır.")
         st.stop()
     return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30_000))
 
@@ -41,7 +34,7 @@ def explain_error(e):
         if e.code in (401, 403) or "API key" in text or "API_KEY" in text:
             return (
                 f"API anahtarı reddedildi ({e.code}). AI Studio'dan yeni bir anahtar "
-                f"oluşturup secrets.toml'a yapıştır, sonra uygulamayı yeniden başlat.\n\n{text}"
+                f"oluşturup koddaki GEMINI_API_KEY satırına yapıştır, sonra uygulamayı yeniden başlat.\n\n{text}"
             )
         if e.code == 404:
             return f"Model bulunamadı: {MODEL_NAME}\n\n{text}"
