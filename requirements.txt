@@ -5,3 +5,8 @@ gTTS
 streamlit-lottie
 requests
 audio-recorder-streamlit
+google-genai
+audio-recorder-streamlit
+gTTS
+openai
+streamlit
