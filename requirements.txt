@@ -10,3 +10,4 @@ audio-recorder-streamlit
 gTTS
 openai
 streamlit
+google-genai
