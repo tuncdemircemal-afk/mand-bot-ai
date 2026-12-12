@@ -15,17 +15,21 @@ API_KEY = (
 
 client = OpenAI(base_url="https://api.groq.com/openai/v1", api_key=API_KEY)
 
-# --- SESSION STATE ---
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "stats" not in st.session_state:
-    st.session_state.stats = {"total_words": 0, "mistakes": 0}
-if "level" not in st.session_state:
-    st.session_state.level = "B1"
-if "audio_queue" not in st.session_state:
-    st.session_state.audio_queue = None
-if "last_audio_hash" not in st.session_state:
-    st.session_state.last_audio_hash = None
+# --- SESSION STATE INIT ---
+def init_session_state():
+    defaults = {
+        "messages": [],
+        "stats": {"total_words": 0, "mistakes": 0},
+        "level": "B1",
+        "audio_queue": None,
+        "last_audio_hash": None,
+        "pending_tts": None,   # text waiting to be turned into audio
+    }
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
+
+init_session_state()
 
 # --- UI DESIGN ---
 st.set_page_config(page_title="AIVA | AI Mentor", page_icon="🌐", layout="wide")
@@ -51,16 +55,18 @@ with st.sidebar:
     st.markdown("<div class='aiva-avatar'>🌐</div>", unsafe_allow_html=True)
     st.markdown("<h3 style='text-align: center;'>AIVA CORE</h3>", unsafe_allow_html=True)
 
-    if st.button("➕ New Chat", use_container_width=True):
+    if st.button("➕ New Chat", use_container_width=True, key="btn_new_chat"):
         st.session_state.messages = []
         st.session_state.audio_queue = None
         st.session_state.last_audio_hash = None
+        st.session_state.pending_tts = None
         st.rerun()
 
     st.session_state.level = st.select_slider(
         "Target Level",
         options=["A1", "A2", "B1", "B2", "C1"],
         value=st.session_state.level,
+        key="level_slider",
     )
 
     st.divider()
@@ -71,11 +77,12 @@ with st.sidebar:
     </div>
     """, unsafe_allow_html=True)
 
-    if st.button("🔄 Reset Mission", use_container_width=True):
+    if st.button("🔄 Reset Mission", use_container_width=True, key="btn_reset"):
         st.session_state.messages = []
         st.session_state.stats = {"total_words": 0, "mistakes": 0}
         st.session_state.audio_queue = None
         st.session_state.last_audio_hash = None
+        st.session_state.pending_tts = None
         st.rerun()
 
 # --- CHAT DISPLAY ---
@@ -85,37 +92,49 @@ for m in st.session_state.messages:
     with st.chat_message(m["role"]):
         st.markdown(m["content"])
 
-if st.session_state.audio_queue:
+# Play queued audio (if any)
+if st.session_state.audio_queue is not None:
     st.audio(st.session_state.audio_queue, format="audio/mp3", autoplay=True)
-    st.session_state.audio_queue = None
+    st.session_state.audio_queue = None   # clear after playing
 
 # --- INPUT AREA ---
 st.divider()
 st.caption("Sesle konuşmak için mikrofonu kullan veya aşağıdan yaz:")
-audio_bytes = audio_recorder(text="", icon_size="2x", pause_threshold=3.0, key="final_v_pro")
+
+audio_bytes = audio_recorder(
+    text="",
+    icon_size="2x",
+    pause_threshold=3.0,
+    key="audio_recorder",
+)
+
 user_query = st.chat_input("Message AIVA...")
 
 final_text = None
 
+# Handle voice input (with hash to avoid re-processing the same recording)
 if audio_bytes:
     h = hashlib.md5(audio_bytes).hexdigest()
     if st.session_state.last_audio_hash != h:
         st.session_state.last_audio_hash = h
         try:
-            trans = client.audio.transcriptions.create(
-                file=("audio.wav", audio_bytes),
-                model="whisper-large-v3",
-                response_format="text",
-                timeout=20.0,
-            )
+            with st.spinner("Ses yazıya çevriliyor..."):
+                trans = client.audio.transcriptions.create(
+                    file=("audio.wav", audio_bytes),
+                    model="whisper-large-v3",
+                    response_format="text",
+                    timeout=20.0,
+                )
             if isinstance(trans, str) and trans.strip():
                 final_text = trans.strip()
         except Exception as e:
             st.error(f"Ses yazıya çevrilemedi: {e}")
 
+# Handle text input
 if user_query and user_query.strip():
     final_text = user_query.strip()
 
+# Process user message
 if final_text:
     st.session_state.stats["total_words"] += len(final_text.split())
     st.session_state.messages.append({"role": "user", "content": final_text})
@@ -130,37 +149,33 @@ if final_text:
     api_messages = [{"role": "system", "content": system_prompt}] + st.session_state.messages[-10:]
 
     try:
-        res = client.chat.completions.create(
-            model="openai/gpt-oss-20b",
-            messages=api_messages,
-            timeout=15.0,
-        )
+        with st.spinner("AIVA düşünüyor..."):
+            res = client.chat.completions.create(
+                model="openai/gpt-oss-20b",
+                messages=api_messages,
+                timeout=15.0,
+            )
         raw_ans = res.choices[0].message.content or ""
 
+        # Extract mistake count
         mistake_count = 0
         ans = raw_ans
         if "[MISTAKES:" in raw_ans:
             start = raw_ans.rfind("[MISTAKES:")
             end = raw_ans.find("]", start)
             if end != -1:
-                tag = raw_ans[start:end + 1]
+                tag = raw_ans[start : end + 1]
                 num_part = "".join(ch for ch in tag if ch.isdigit())
                 if num_part:
                     mistake_count = int(num_part)
-                ans = (raw_ans[:start] + raw_ans[end + 1:]).strip()
+                ans = (raw_ans[:start] + raw_ans[end + 1 :]).strip()
 
         st.session_state.stats["mistakes"] += mistake_count
         st.session_state.messages.append({"role": "assistant", "content": ans})
 
+        # Queue TTS for next run
         if ans:
-            try:
-                mp3_fp = io.BytesIO()
-                tts = gTTS(text=ans, lang="en")
-                tts.write_to_fp(mp3_fp)
-                mp3_fp.seek(0)
-                st.session_state.audio_queue = mp3_fp.read()
-            except Exception:
-                st.session_state.audio_queue = None
+            st.session_state.pending_tts = ans
 
         st.rerun()
 
@@ -169,3 +184,17 @@ if final_text:
             st.warning("Whoa! Too many requests. Take a deep breath and try in 5 seconds.")
         else:
             st.error(f"Connection glitch: {e}")
+
+# Generate TTS after rerun (safer place)
+if st.session_state.pending_tts:
+    try:
+        mp3_fp = io.BytesIO()
+        tts = gTTS(text=st.session_state.pending_tts, lang="en")
+        tts.write_to_fp(mp3_fp)
+        mp3_fp.seek(0)
+        st.session_state.audio_queue = mp3_fp.read()
+    except Exception:
+        st.session_state.audio_queue = None
+    finally:
+        st.session_state.pending_tts = None
+        st.rerun()
