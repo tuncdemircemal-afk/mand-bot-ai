@@ -51,6 +51,12 @@ with st.sidebar:
     st.markdown("<div class='aiva-avatar'>🌐</div>", unsafe_allow_html=True)
     st.markdown("<h3 style='text-align: center;'>AIVA CORE</h3>", unsafe_allow_html=True)
 
+    if st.button("➕ New Chat", use_container_width=True):
+        st.session_state.messages = []
+        st.session_state.audio_queue = None
+        st.session_state.last_audio_hash = None
+        st.rerun()
+
     st.session_state.level = st.select_slider(
         "Target Level",
         options=["A1", "A2", "B1", "B2", "C1"],
