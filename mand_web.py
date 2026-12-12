@@ -20,7 +20,7 @@ client = OpenAI(base_url="https://api.groq.com/openai/v1", api_key=API_KEY)
 # --- SESSION STATE ---
 def init_session_state():
     if "chats" not in st.session_state:
-        st.session_state.chats = {}          # {chat_id: {title, messages, stats, created}}
+        st.session_state.chats = {}
     if "current_chat_id" not in st.session_state:
         st.session_state.current_chat_id = None
     if "audio_queue" not in st.session_state:
@@ -48,7 +48,6 @@ def create_new_chat():
     st.session_state.pending_tts = None
     return chat_id
 
-# İlk açılışta bir chat oluştur
 if st.session_state.current_chat_id is None or st.session_state.current_chat_id not in st.session_state.chats:
     create_new_chat()
 
@@ -61,29 +60,52 @@ st.markdown("""
     <style>
     .stApp { background-color: #0b0f19; color: #e2e8f0; }
     .stSidebar { background-color: #111827 !important; border-right: 1px solid #1f2937; }
+    
     .metric-card {
         background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
-        padding: 15px; border-radius: 12px; border: 1px solid #3b82f6; margin-bottom: 10px;
+        padding: 14px 16px; border-radius: 12px; 
+        border: 1px solid #3b82f6; margin-bottom: 12px;
+        font-size: 14px;
     }
+    
     .aiva-avatar {
-        width: 60px; height: 60px; background: radial-gradient(circle, #3b82f6 0%, #1d4ed8 100%);
-        border-radius: 50%; margin: 0 auto 10px; display: flex; align-items: center; justify-content: center;
-        box-shadow: 0 0 15px rgba(59, 130, 246, 0.5); font-size: 30px;
+        width: 58px; height: 58px; 
+        background: radial-gradient(circle, #3b82f6 0%, #1d4ed8 100%);
+        border-radius: 50%; margin: 0 auto 8px; 
+        display: flex; align-items: center; justify-content: center;
+        box-shadow: 0 0 18px rgba(59, 130, 246, 0.45); 
+        font-size: 28px;
     }
-    .chat-item {
-        padding: 8px 12px;
-        margin: 4px 0;
-        border-radius: 8px;
-        cursor: pointer;
-        border: 1px solid transparent;
+
+    /* Chat item stilleri */
+    div[data-testid="stVerticalBlock"] > div:has(> div > button[kind="secondary"]) {
+        margin-bottom: 2px;
     }
-    .chat-item:hover {
-        background-color: #1e293b;
-        border-color: #3b82f6;
+    
+    /* Sidebar butonları daha kompakt */
+    section[data-testid="stSidebar"] button {
+        border-radius: 10px !important;
+        font-size: 13.5px !important;
+        padding: 0.45rem 0.75rem !important;
+        transition: all 0.15s ease;
     }
-    .chat-item.active {
-        background-color: #1e3a5f;
-        border-color: #3b82f6;
+    
+    /* Delete butonu özel stil */
+    button[kind="secondary"] {
+        background-color: transparent !important;
+        border: 1px solid #374151 !important;
+        color: #9ca3af !important;
+    }
+    button[kind="secondary"]:hover {
+        background-color: #1f2937 !important;
+        border-color: #ef4444 !important;
+        color: #f87171 !important;
+    }
+    
+    /* Active chat butonu */
+    button[kind="primary"] {
+        background: linear-gradient(135deg, #1e40af 0%, #1d4ed8 100%) !important;
+        border: 1px solid #3b82f6 !important;
     }
     </style>
 """, unsafe_allow_html=True)
@@ -91,11 +113,15 @@ st.markdown("""
 # --- SIDEBAR ---
 with st.sidebar:
     st.markdown("<div class='aiva-avatar'>🌐</div>", unsafe_allow_html=True)
-    st.markdown("<h3 style='text-align: center;'>AIVA CORE</h3>", unsafe_allow_html=True)
+    st.markdown("<h3 style='text-align: center; margin-bottom: 4px;'>AIVA CORE</h3>", unsafe_allow_html=True)
+    st.markdown("<p style='text-align: center; color: #64748b; font-size: 12px; margin-top: 0;'>English Mentor</p>", unsafe_allow_html=True)
 
-    if st.button("➕ New Chat", use_container_width=True, type="primary"):
+    # New Chat butonu
+    if st.button("＋  New Chat", use_container_width=True, type="primary"):
         create_new_chat()
         st.rerun()
+
+    st.markdown("")  # küçük boşluk
 
     st.session_state.level = st.select_slider(
         "Target Level",
@@ -105,15 +131,15 @@ with st.sidebar:
 
     st.divider()
 
-    # Mevcut chat istatistikleri
+    # Stats
     st.markdown(f"""
     <div class="metric-card">
-        📝 Words: {current['stats']['total_words']}<br>
-        ⚠️ Mistakes: {current['stats']['mistakes']}
+        📝 <b>Words</b> &nbsp; {current['stats']['total_words']}<br>
+        ⚠️ <b>Mistakes</b> &nbsp; {current['stats']['mistakes']}
     </div>
     """, unsafe_allow_html=True)
 
-    if st.button("🔄 Reset This Chat", use_container_width=True):
+    if st.button("↺  Reset This Chat", use_container_width=True):
         current["messages"] = []
         current["stats"] = {"total_words": 0, "mistakes": 0}
         current["title"] = "New Chat"
@@ -123,9 +149,9 @@ with st.sidebar:
         st.rerun()
 
     st.divider()
-    st.markdown("### 💬 Chats")
+    st.markdown("##### Recent Chats")
 
-    # Chat listesi (en yeniden eskiye)
+    # Chat listesi
     sorted_chats = sorted(
         st.session_state.chats.items(),
         key=lambda x: x[1]["created"],
@@ -134,15 +160,22 @@ with st.sidebar:
 
     for chat_id, chat in sorted_chats:
         is_active = chat_id == st.session_state.current_chat_id
-        col1, col2 = st.columns([0.85, 0.15])
-
-        with col1:
-            label = chat["title"][:28] + ("..." if len(chat["title"]) > 28 else "")
+        
+        # Tek satırda chat + delete
+        cols = st.columns([0.82, 0.18])
+        
+        with cols[0]:
+            title = chat["title"]
+            if len(title) > 26:
+                title = title[:24] + "…"
+            
+            btn_type = "primary" if is_active else "secondary"
             if st.button(
-                f"{'▶ ' if is_active else '  '}{label}",
-                key=f"chat_{chat_id}",
+                title,
+                key=f"select_{chat_id}",
                 use_container_width=True,
-                type="primary" if is_active else "secondary"
+                type=btn_type,
+                help=f"Created: {chat['created']}"
             ):
                 st.session_state.current_chat_id = chat_id
                 st.session_state.audio_queue = None
@@ -150,31 +183,31 @@ with st.sidebar:
                 st.session_state.pending_tts = None
                 st.rerun()
 
-        with col2:
-            if st.button("🗑️", key=f"del_{chat_id}", help="Delete chat"):
+        with cols[1]:
+            if st.button("✕", key=f"del_{chat_id}", help="Delete", use_container_width=True):
                 del st.session_state.chats[chat_id]
                 if st.session_state.current_chat_id == chat_id:
-                    # Silinen chat aktifse yeni aç
                     if st.session_state.chats:
-                        st.session_state.current_chat_id = next(iter(st.session_state.chats))
+                        # En son eklenen chat'e geç
+                        newest = max(st.session_state.chats.items(), key=lambda x: x[1]["created"])
+                        st.session_state.current_chat_id = newest[0]
                     else:
                         create_new_chat()
                 st.rerun()
 
-# --- CHAT DISPLAY ---
+# --- MAIN AREA ---
 st.title("AIVA Intelligence")
-st.caption(f"Current: **{current['title']}**  •  {current['created']}")
+st.caption(f"**{current['title']}**  ·  {current['created']}")
 
 for m in current["messages"]:
     with st.chat_message(m["role"]):
         st.markdown(m["content"])
 
-# Audio oynat
 if st.session_state.audio_queue is not None:
     st.audio(st.session_state.audio_queue, format="audio/mp3", autoplay=True)
     st.session_state.audio_queue = None
 
-# --- INPUT AREA ---
+# --- INPUT ---
 st.divider()
 st.caption("Sesle konuşmak için mikrofonu kullan veya aşağıdan yaz:")
 
@@ -189,7 +222,6 @@ user_query = st.chat_input("Message AIVA...")
 
 final_text = None
 
-# Ses girişi
 if audio_bytes:
     h = hashlib.md5(audio_bytes).hexdigest()
     if st.session_state.last_audio_hash != h:
@@ -207,16 +239,13 @@ if audio_bytes:
         except Exception as e:
             st.error(f"Ses yazıya çevrilemedi: {e}")
 
-# Yazı girişi
 if user_query and user_query.strip():
     final_text = user_query.strip()
 
-# Mesaj işleme
 if final_text:
     current["stats"]["total_words"] += len(final_text.split())
     current["messages"].append({"role": "user", "content": final_text})
 
-    # İlk mesajsa başlık yap
     if current["title"] == "New Chat":
         current["title"] = final_text[:40] + ("..." if len(final_text) > 40 else "")
 
@@ -264,7 +293,6 @@ if final_text:
         else:
             st.error(f"Connection glitch: {e}")
 
-# TTS oluştur (rerun sonrası)
 if st.session_state.pending_tts:
     try:
         mp3_fp = io.BytesIO()
