@@ -8,16 +8,41 @@ from gtts import gTTS
 from openai import OpenAI
 import streamlit as st
 
-# --- CONFIG ---
-API_KEY = (
-    st.secrets.get("GROQ_API_KEY")
-    or os.getenv("GROQ_API_KEY")
-    or ""
-)
+# ====================== GEMINI CLIENT ======================
+def get_client():
+    api_key = (
+        st.secrets.get("GEMINI_API_KEY")
+        or os.getenv("GEMINI_API_KEY")
+        or ""
+    )
+    if not api_key:
+        st.error("GEMINI_API_KEY bulunamadı! secrets.toml dosyasını kontrol et.")
+        st.stop()
 
-client = OpenAI(base_url="https://api.groq.com/openai/v1", api_key=API_KEY)
+    return OpenAI(
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        api_key=api_key
+    )
 
-# --- SESSION STATE ---
+# Google GenAI client (STT için)
+def get_genai_client():
+    api_key = (
+        st.secrets.get("GEMINI_API_KEY")
+        or os.getenv("GEMINI_API_KEY")
+        or ""
+    )
+    if not api_key:
+        return None
+    try:
+        from google import genai
+        return genai.Client(api_key=api_key)
+    except ImportError:
+        st.warning("`google-genai` yüklü değil. `pip install google-genai` yap.")
+        return None
+
+MODEL_NAME = "gemini-2.0-flash"
+
+# ====================== SESSION STATE ======================
 def init_session_state():
     if "chats" not in st.session_state:
         st.session_state.chats = {}
@@ -53,7 +78,7 @@ if st.session_state.current_chat_id is None or st.session_state.current_chat_id 
 
 current = st.session_state.chats[st.session_state.current_chat_id]
 
-# --- UI DESIGN ---
+# ====================== UI ======================
 st.set_page_config(page_title="AIVA | AI Mentor", page_icon="🌐", layout="wide")
 
 st.markdown("""
@@ -77,20 +102,12 @@ st.markdown("""
         font-size: 28px;
     }
 
-    /* Chat item stilleri */
-    div[data-testid="stVerticalBlock"] > div:has(> div > button[kind="secondary"]) {
-        margin-bottom: 2px;
-    }
-    
-    /* Sidebar butonları daha kompakt */
     section[data-testid="stSidebar"] button {
         border-radius: 10px !important;
         font-size: 13.5px !important;
         padding: 0.45rem 0.75rem !important;
-        transition: all 0.15s ease;
     }
     
-    /* Delete butonu özel stil */
     button[kind="secondary"] {
         background-color: transparent !important;
         border: 1px solid #374151 !important;
@@ -102,7 +119,6 @@ st.markdown("""
         color: #f87171 !important;
     }
     
-    /* Active chat butonu */
     button[kind="primary"] {
         background: linear-gradient(135deg, #1e40af 0%, #1d4ed8 100%) !important;
         border: 1px solid #3b82f6 !important;
@@ -110,18 +126,17 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
-# --- SIDEBAR ---
+# ====================== SIDEBAR ======================
 with st.sidebar:
     st.markdown("<div class='aiva-avatar'>🌐</div>", unsafe_allow_html=True)
     st.markdown("<h3 style='text-align: center; margin-bottom: 4px;'>AIVA CORE</h3>", unsafe_allow_html=True)
-    st.markdown("<p style='text-align: center; color: #64748b; font-size: 12px; margin-top: 0;'>English Mentor</p>", unsafe_allow_html=True)
+    st.markdown("<p style='text-align: center; color: #64748b; font-size: 12px; margin-top: 0;'>English Mentor • Gemini</p>", unsafe_allow_html=True)
 
-    # New Chat butonu
     if st.button("＋  New Chat", use_container_width=True, type="primary"):
         create_new_chat()
         st.rerun()
 
-    st.markdown("")  # küçük boşluk
+    st.markdown("")
 
     st.session_state.level = st.select_slider(
         "Target Level",
@@ -131,11 +146,10 @@ with st.sidebar:
 
     st.divider()
 
-    # Stats
     st.markdown(f"""
     <div class="metric-card">
-        📝 <b>Words</b> &nbsp; {current['stats']['total_words']}<br>
-        ⚠️ <b>Mistakes</b> &nbsp; {current['stats']['mistakes']}
+        📝 Words: {current['stats']['total_words']}<br>
+        ⚠️ Mistakes: {current['stats']['mistakes']}
     </div>
     """, unsafe_allow_html=True)
 
@@ -151,7 +165,6 @@ with st.sidebar:
     st.divider()
     st.markdown("##### Recent Chats")
 
-    # Chat listesi
     sorted_chats = sorted(
         st.session_state.chats.items(),
         key=lambda x: x[1]["created"],
@@ -160,8 +173,6 @@ with st.sidebar:
 
     for chat_id, chat in sorted_chats:
         is_active = chat_id == st.session_state.current_chat_id
-        
-        # Tek satırda chat + delete
         cols = st.columns([0.82, 0.18])
         
         with cols[0]:
@@ -169,12 +180,11 @@ with st.sidebar:
             if len(title) > 26:
                 title = title[:24] + "…"
             
-            btn_type = "primary" if is_active else "secondary"
             if st.button(
                 title,
                 key=f"select_{chat_id}",
                 use_container_width=True,
-                type=btn_type,
+                type="primary" if is_active else "secondary",
                 help=f"Created: {chat['created']}"
             ):
                 st.session_state.current_chat_id = chat_id
@@ -188,16 +198,15 @@ with st.sidebar:
                 del st.session_state.chats[chat_id]
                 if st.session_state.current_chat_id == chat_id:
                     if st.session_state.chats:
-                        # En son eklenen chat'e geç
                         newest = max(st.session_state.chats.items(), key=lambda x: x[1]["created"])
                         st.session_state.current_chat_id = newest[0]
                     else:
                         create_new_chat()
                 st.rerun()
 
-# --- MAIN AREA ---
+# ====================== MAIN ======================
 st.title("AIVA Intelligence")
-st.caption(f"**{current['title']}**  ·  {current['created']}")
+st.caption(f"**{current['title']}**  ·  {current['created']}  ·  Powered by Gemini")
 
 for m in current["messages"]:
     with st.chat_message(m["role"]):
@@ -207,41 +216,60 @@ if st.session_state.audio_queue is not None:
     st.audio(st.session_state.audio_queue, format="audio/mp3", autoplay=True)
     st.session_state.audio_queue = None
 
-# --- INPUT ---
 st.divider()
-st.caption("Sesle konuşmak için mikrofonu kullan veya aşağıdan yaz:")
+st.caption("🎤 Sesle konuşmak için mikrofonu kullan veya aşağıdan yaz:")
 
 audio_bytes = audio_recorder(
     text="",
     icon_size="2x",
-    pause_threshold=3.0,
-    key="audio_recorder",
+    pause_threshold=2.5,
+    key="audio_recorder"
 )
 
 user_query = st.chat_input("Message AIVA...")
 
 final_text = None
 
-if audio_bytes:
-    h = hashlib.md5(audio_bytes).hexdigest()
-    if st.session_state.last_audio_hash != h:
-        st.session_state.last_audio_hash = h
-        try:
-            with st.spinner("Ses yazıya çevriliyor..."):
-                trans = client.audio.transcriptions.create(
-                    file=("audio.wav", audio_bytes),
-                    model="whisper-large-v3",
-                    response_format="text",
-                    timeout=20.0,
-                )
-            if isinstance(trans, str) and trans.strip():
-                final_text = trans.strip()
-        except Exception as e:
-            st.error(f"Ses yazıya çevrilemedi: {e}")
+# ---------- SES → METİN (STT) ----------
+if audio_bytes is not None:
+    audio_hash = hashlib.md5(audio_bytes).hexdigest()
 
+    if audio_hash != st.session_state.last_audio_hash:
+        st.session_state.last_audio_hash = audio_hash
+
+        genai_client = get_genai_client()
+        if genai_client:
+            try:
+                from google.genai import types
+
+                with st.spinner("Sesini dinliyorum..."):
+                    response = genai_client.models.generate_content(
+                        model="gemini-2.0-flash",
+                        contents=[
+                            "Transcribe the spoken English exactly. Output ONLY the transcribed text, nothing else. If the audio is silent or unclear, return an empty string.",
+                            types.Part.from_bytes(
+                                data=audio_bytes,
+                                mime_type="audio/wav"
+                            )
+                        ]
+                    )
+                    transcribed = (response.text or "").strip()
+
+                if transcribed:
+                    final_text = transcribed
+                    st.toast(f"🎤 Duyduğum: {transcribed[:60]}{'...' if len(transcribed) > 60 else ''}", icon="🗣️")
+                else:
+                    st.warning("Ses algılanamadı veya çok kısa.")
+            except Exception as e:
+                st.error(f"Ses tanıma hatası: {e}")
+        else:
+            st.error("google-genai kütüphanesi yok. Terminalde çalıştır: `pip install google-genai`")
+
+# ---------- YAZILI MESAJ ----------
 if user_query and user_query.strip():
     final_text = user_query.strip()
 
+# ---------- LLM CEVABI ----------
 if final_text:
     current["stats"]["total_words"] += len(final_text.split())
     current["messages"].append({"role": "user", "content": final_text})
@@ -259,11 +287,12 @@ if final_text:
     api_messages = [{"role": "system", "content": system_prompt}] + current["messages"][-10:]
 
     try:
+        client = get_client()
         with st.spinner("AIVA düşünüyor..."):
             res = client.chat.completions.create(
-                model="openai/gpt-oss-20b",
+                model=MODEL_NAME,
                 messages=api_messages,
-                timeout=15.0,
+                timeout=25.0,
             )
         raw_ans = res.choices[0].message.content or ""
 
@@ -288,11 +317,9 @@ if final_text:
         st.rerun()
 
     except Exception as e:
-        if "429" in str(e):
-            st.warning("Whoa! Too many requests. Take a deep breath and try in 5 seconds.")
-        else:
-            st.error(f"Connection glitch: {e}")
+        st.error(f"Hata: {e}")
 
+# ---------- TTS ----------
 if st.session_state.pending_tts:
     try:
         mp3_fp = io.BytesIO()
