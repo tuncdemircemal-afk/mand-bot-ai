@@ -320,6 +320,27 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
+# Dokunmatik ekranda açılır listeye basınca sanal klavye açılmasın
+st.html("""
+    <script>
+    (() => {
+        if (window.aivaNoKeyboard) return;
+        window.aivaNoKeyboard = true;
+        const lock = () => document
+            .querySelectorAll('[data-testid="stSelectbox"] input')
+            .forEach((input) => {
+                if (input.getAttribute("inputmode") !== "none") input.setAttribute("inputmode", "none");
+                if (!input.readOnly) input.readOnly = true;
+            });
+        new MutationObserver(lock).observe(document.body, {
+            childList: true, subtree: true,
+            attributes: true, attributeFilter: ["inputmode", "readonly"],
+        });
+        lock();
+    })();
+    </script>
+""", unsafe_allow_javascript=True)
+
 # ====================== SIDEBAR ======================
 with st.sidebar:
     st.markdown("<div class='aiva-avatar'>🌐</div>", unsafe_allow_html=True)
