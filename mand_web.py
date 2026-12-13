@@ -4,51 +4,138 @@ import os
 import uuid
 from datetime import datetime
 
+import groq
 import streamlit as st
 from audio_recorder_streamlit import audio_recorder
-from google import genai
-from google.genai import errors, types
+from groq import Groq
 from gtts import gTTS
 
 st.set_page_config(page_title="AIVA | AI Mentor", page_icon="🌐", layout="wide")
 
-# gemini-2.0-flash 1 Haziran 2026'da kapatıldı
-MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+# llama-3.3-70b-versatile 16 Ağustos 2026'da ücretsiz/developer planlarında kapatıldı
+MODEL_NAME = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+STT_MODEL_NAME = os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo")
 
 
-# ====================== GEMINI CLIENT ======================
-def get_api_key():
+# ====================== GROQ CLIENT + KEY ROTATION ======================
+# Bu hatalarda sıradaki anahtara geçilir
+ROTATABLE_ERRORS = (
+    groq.RateLimitError,          # 429
+    groq.AuthenticationError,     # 401
+    groq.PermissionDeniedError,   # 403
+    groq.APIConnectionError,      # bağlantı hatası ve zaman aşımı
+    groq.InternalServerError,     # 5xx
+)
+
+
+class AllKeysFailedError(Exception):
+    def __init__(self, reasons):
+        super().__init__("Tüm Groq anahtarları başarısız oldu.")
+        self.reasons = reasons
+
+
+def get_api_keys():
     # Önce st.secrets, bulunamazsa ortam değişkeni
     try:
-        return str(st.secrets["GEMINI_API_KEY"]).strip()
+        raw = st.secrets["GROQ_API_KEYS"]
     except (KeyError, FileNotFoundError):
-        return os.getenv("GEMINI_API_KEY", "").strip()
+        raw = os.getenv("GROQ_API_KEYS", "")
+
+    # Hem "k1,k2,k3" metnini hem de TOML listesini destekler
+    items = raw.split(",") if isinstance(raw, str) else raw
+    keys = [str(k).strip() for k in items if str(k).strip()]
+    return list(dict.fromkeys(keys))  # tekrar edenleri sırayı bozmadan at
 
 
-def get_client():
-    api_key = get_api_key()
-    if not api_key:
+def describe_failure(e):
+    if isinstance(e, groq.RateLimitError):
+        return "kota / istek limiti doldu (429)"
+    if isinstance(e, groq.AuthenticationError):
+        return "anahtar geçersiz (401)"
+    if isinstance(e, groq.PermissionDeniedError):
+        return "erişim reddedildi (403)"
+    if isinstance(e, groq.APIConnectionError):
+        return "bağlantı hatası veya zaman aşımı"
+    return f"Groq sunucu hatası ({e.status_code})"
+
+
+def call_with_rotation(request):
+    """request(client) çağrısını, başarılı olana kadar sıradaki anahtarlarla dener."""
+    keys = get_api_keys()
+    if not keys:
         st.error(
-            "GEMINI_API_KEY bulunamadı. `.streamlit/secrets.toml` dosyasına "
+            "GROQ_API_KEYS bulunamadı. `.streamlit/secrets.toml` dosyasına "
             "veya Streamlit Cloud'daki Secrets bölümüne ekle."
         )
         st.stop()
-    return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30_000))
+
+    start = st.session_state.key_index % len(keys)
+    reasons = []
+
+    for offset in range(len(keys)):
+        index = (start + offset) % len(keys)
+        # max_retries=0: aynı anahtarda beklemek yerine hemen diğerine geç
+        client = Groq(api_key=keys[index], timeout=30.0, max_retries=0)
+        try:
+            result = request(client)
+        except ROTATABLE_ERRORS as e:
+            reasons.append(f"Anahtar {index + 1}: {describe_failure(e)}")
+            continue
+        st.session_state.key_index = index  # çalışan anahtarı hatırla
+        return result
+
+    raise AllKeysFailedError(reasons)
 
 
 def explain_error(e):
-    text = str(e)
-    if isinstance(e, errors.APIError):
-        if e.code in (401, 403) or "API key" in text or "API_KEY" in text:
-            return (
-                f"API anahtarı reddedildi ({e.code}). AI Studio'dan yeni bir anahtar "
-                f"oluşturup secrets'a (GEMINI_API_KEY) yaz, sonra uygulamayı yeniden başlat.\n\n{text}"
-            )
-        if e.code == 404:
-            return f"Model bulunamadı: {MODEL_NAME}\n\n{text}"
-        if e.code == 429:
-            return f"Kota / istek limiti doldu, biraz sonra tekrar dene.\n\n{text}"
-    return f"Hata: {text}"
+    # Ham API mesajları bilerek gösterilmiyor: hiçbir anahtar ekrana sızmasın
+    if isinstance(e, AllKeysFailedError):
+        details = "\n".join(f"- {r}" for r in e.reasons)
+        return f"Tüm API anahtarları denendi, istek tamamlanamadı. Biraz sonra tekrar dene.\n\n{details}"
+    if isinstance(e, groq.NotFoundError):
+        return f"Model bulunamadı veya kapatılmış: {MODEL_NAME} / {STT_MODEL_NAME}"
+    if isinstance(e, groq.APIStatusError):
+        return f"Groq isteği reddetti (HTTP {e.status_code})."
+    if isinstance(e, ValueError):
+        return f"Hata: {e}"
+    return f"Beklenmeyen bir hata oluştu ({type(e).__name__})."
+
+
+def transcribe(audio_bytes):
+    result = call_with_rotation(
+        lambda client: client.audio.transcriptions.create(
+            file=("audio.wav", audio_bytes),
+            model=STT_MODEL_NAME,
+            language="en",
+            temperature=0.0,
+            response_format="verbose_json",
+        )
+    )
+    # Whisper sessizlikte metin uydurabilir; "konuşma yok" görünen parçaları at
+    segments = getattr(result, "segments", None)
+    if segments:
+        return "".join(
+            s["text"]
+            for s in segments
+            if not (s.get("no_speech_prob", 0) > 0.6 and s.get("avg_logprob", 0) < -1.0)
+        ).strip()
+    return (result.text or "").strip()
+
+
+def chat_completion(messages):
+    options = {}
+    if MODEL_NAME.startswith("openai/gpt-oss"):
+        # Kısa sohbet için az düşünsün, düşünme metni yanıta karışmasın
+        options = {"reasoning_effort": "low", "include_reasoning": False}
+
+    res = call_with_rotation(
+        lambda client: client.chat.completions.create(
+            model=MODEL_NAME,
+            messages=messages,
+            **options,
+        )
+    )
+    return res.choices[0].message.content or ""
 
 
 # ====================== SESSION STATE ======================
@@ -60,6 +147,7 @@ def init_session_state():
         "last_audio_hash": None,
         "pending_tts": None,
         "level": "B1",
+        "key_index": 0,
     }
     for name, value in defaults.items():
         if name not in st.session_state:
@@ -141,7 +229,7 @@ st.markdown("""
 with st.sidebar:
     st.markdown("<div class='aiva-avatar'>🌐</div>", unsafe_allow_html=True)
     st.markdown("<h3 style='text-align: center; margin-bottom: 4px;'>AIVA CORE</h3>", unsafe_allow_html=True)
-    st.markdown("<p style='text-align: center; color: #64748b; font-size: 12px; margin-top: 0;'>English Mentor • Gemini</p>", unsafe_allow_html=True)
+    st.markdown("<p style='text-align: center; color: #64748b; font-size: 12px; margin-top: 0;'>English Mentor • Groq</p>", unsafe_allow_html=True)
 
     if st.button("＋  New Chat", use_container_width=True, type="primary"):
         create_new_chat()
@@ -213,7 +301,7 @@ with st.sidebar:
 
 # ====================== MAIN ======================
 st.title("AIVA Intelligence")
-st.caption(f"**{current['title']}**  ·  {current['created']}  ·  Powered by Gemini")
+st.caption(f"**{current['title']}**  ·  {current['created']}  ·  Powered by Groq")
 
 for m in current["messages"]:
     with st.chat_message(m["role"]):
@@ -245,16 +333,8 @@ if audio_bytes is not None:
         st.session_state.last_audio_hash = audio_hash
 
         try:
-            client = get_client()
             with st.spinner("Sesini dinliyorum..."):
-                response = client.models.generate_content(
-                    model=MODEL_NAME,
-                    contents=[
-                        "Transcribe the spoken English exactly. Output ONLY the transcribed text, nothing else. If the audio is silent or unclear, return an empty string.",
-                        types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav"),
-                    ],
-                )
-            transcribed = (response.text or "").strip()
+                transcribed = transcribe(audio_bytes)
 
             if transcribed:
                 final_text = transcribed
@@ -279,23 +359,14 @@ if final_text:
         "and end your response with [MISTAKES: N] where N is the count of mistakes in the user's message (0 if none)."
     )
 
-    history = [
-        types.Content(
-            role="model" if m["role"] == "assistant" else "user",
-            parts=[types.Part.from_text(text=m["content"])],
-        )
+    messages = [{"role": "system", "content": system_prompt}] + [
+        {"role": m["role"], "content": m["content"]}
         for m in current["messages"][-11:]
     ]
 
     try:
-        client = get_client()
         with st.spinner("AIVA düşünüyor..."):
-            res = client.models.generate_content(
-                model=MODEL_NAME,
-                contents=history,
-                config=types.GenerateContentConfig(system_instruction=system_prompt),
-            )
-        raw_ans = res.text or ""
+            raw_ans = chat_completion(messages)
 
         mistake_count = 0
         ans = raw_ans
