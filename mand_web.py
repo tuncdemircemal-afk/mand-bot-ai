@@ -3,7 +3,9 @@ import io
 import os
 import uuid
 from datetime import datetime
+
 import groq
+import httpx
 import streamlit as st
 from audio_recorder_streamlit import audio_recorder
 from groq import Groq
@@ -14,6 +16,40 @@ st.set_page_config(page_title="AIVA | AI Mentor", page_icon="🌐", layout="wide
 # llama-3.3-70b-versatile 16 Ağustos 2026'da ücretsiz/developer planlarında kapatıldı
 MODEL_NAME = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 STT_MODEL_NAME = os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo")
+
+# ====================== SERGİ AYARLARI ======================
+PERSONAS = {
+    "🎓 AI Mentor": "You are warm, patient and encouraging, like a great teacher. Explain ideas clearly with a relatable example.",
+    "😄 Mizahi Rehber": "You are a witty, playful guide. Add light, family-friendly humor, but always give a real answer first.",
+    "⚡ Hızlı ve Net": "You are direct and efficient. Get straight to the point with no small talk and no filler.",
+    "🔭 Meraklı Kaşif": "You are an enthusiastic explorer. Share one surprising fact and end with a short question that invites the visitor to go further.",
+}
+
+LENGTHS = {
+    "Kısa & Vurucu": "Keep it very short: at most 3 short sentences (about 60 words), easy to read at a glance. No headings, lists or tables.",
+    "Detaylı": "Give a fuller answer in 2 or 3 short paragraphs (at most about 200 words). A short list is fine when it helps. No headings or tables.",
+}
+
+# Buton etiketi -> sohbete gönderilen soru
+QUICK_PROMPTS = {
+    "🤖 How does AI work?": "How does artificial intelligence work?",
+    "🚀 Tell me about space": "Tell me something amazing about space.",
+    "🗣️ Help me practice": "Let's practice English. Start a short, fun conversation with me.",
+    "💡 Surprise me": "Surprise me with an interesting fact.",
+}
+
+
+def build_system_prompt():
+    return (
+        "You are AIVA, an AI English mentor meeting visitors at an exhibition. "
+        f"{PERSONAS[st.session_state.persona]} "
+        f"Reply in English suited to a {st.session_state.level} learner. "
+        f"{LENGTHS[st.session_state.length]} "
+        "Always answer the visitor's question or request directly and naturally, starting with the answer itself. "
+        "Never correct, point out or comment on the visitor's grammar, spelling or word choice, "
+        "and never restate their message in a corrected form. If it contains mistakes, silently understand "
+        "what they mean and reply to that. The only exception is when they explicitly ask you to check their English."
+    )
 
 
 # ====================== GROQ CLIENT + KEY ROTATION ======================
@@ -121,23 +157,47 @@ def transcribe(audio_bytes):
     return (result.text or "").strip()
 
 
-def chat_completion(messages):
+def stream_tokens(client, messages):
     options = {}
     if MODEL_NAME.startswith("openai/gpt-oss"):
         # Kısa sohbet için az düşünsün, düşünme metni yanıta karışmasın
         options = {"reasoning_effort": "low", "include_reasoning": False}
 
-    res = call_with_rotation(
-        lambda client: client.chat.completions.create(
-            model=MODEL_NAME,
-            messages=messages,
-            **options,
-        )
+    stream = client.chat.completions.create(
+        model=MODEL_NAME,
+        messages=messages,
+        stream=True,
+        **options,
     )
-    return res.choices[0].message.content or ""
+    try:
+        for chunk in stream:
+            if chunk.choices and chunk.choices[0].delta.content:
+                yield chunk.choices[0].delta.content
+    except (httpx.TransportError, groq.APIError) as e:
+        # Akış yarıda koparsa da sıradaki anahtara geçilebilsin
+        if isinstance(e, groq.APIStatusError):
+            raise
+        raise groq.APIConnectionError(request=httpx.Request("POST", "https://api.groq.com")) from e
+
+
+def stream_answer(messages, placeholder):
+    def request(client):
+        # Anahtar değişirse yarım kalan metin silinir, yanıt baştan yazılır
+        with placeholder.container():
+            return st.write_stream(stream_tokens(client, messages))
+
+    answer = call_with_rotation(request)
+    return answer.strip() if isinstance(answer, str) else ""
 
 
 # ====================== SESSION STATE ======================
+DEFAULT_SETTINGS = {
+    "persona": next(iter(PERSONAS)),
+    "length": "Kısa & Vurucu",
+    "level": "B1",
+}
+
+
 def init_session_state():
     defaults = {
         "chats": {},
@@ -145,8 +205,9 @@ def init_session_state():
         "audio_queue": None,
         "last_audio_hash": None,
         "pending_tts": None,
-        "level": "B1",
+        "pending_prompt": None,
         "key_index": 0,
+        **DEFAULT_SETTINGS,
     }
     for name, value in defaults.items():
         if name not in st.session_state:
@@ -163,12 +224,25 @@ def create_new_chat():
     st.session_state.chats[chat_id] = {
         "title": "New Chat",
         "messages": [],
-        "stats": {"total_words": 0, "mistakes": 0},
+        "stats": {"total_words": 0},
         "created": datetime.now().strftime("%d.%m %H:%M"),
     }
     st.session_state.current_chat_id = chat_id
     reset_audio_state()
     return chat_id
+
+
+def reset_for_new_visitor():
+    # Önceki ziyaretçiden hiçbir sohbet kalmaz, ayarlar varsayılana döner
+    st.session_state.chats = {}
+    st.session_state.pending_prompt = None
+    for name, value in DEFAULT_SETTINGS.items():
+        st.session_state[name] = value
+    create_new_chat()
+
+
+def queue_prompt(text):
+    st.session_state.pending_prompt = text
 
 
 init_session_state()
@@ -182,6 +256,22 @@ current = st.session_state.chats[st.session_state.current_chat_id]
 st.markdown("""
     <style>
     .stApp { background-color: #0b0f19; color: #e2e8f0; }
+    .stApp h1, .stApp h3, .stApp h5, .stApp p, .stApp li, .stApp label { color: #e2e8f0; }
+    header[data-testid="stHeader"] { background: transparent; }
+    .block-container { max-width: 860px; padding-top: 3rem; }
+    [data-testid="stChatMessage"] { background: #131a2a; border-radius: 14px; padding: 14px 16px; }
+    [data-testid="stChatMessage"] p { font-size: 18px; line-height: 1.6; }
+    [data-testid="stBottom"] > div { background: #0b0f19; }
+    .stApp .metric-card { color: #e2e8f0; }
+    iframe[title*="audio_recorder"] {
+        color-scheme: normal; width: 44px !important; border-radius: 12px;
+    }
+    [data-testid="stSelectbox"] div:has(> input), [data-baseweb="select"] > div,
+    [data-testid="stChatInput"] > div, [data-testid="stChatInput"] div:has(> textarea) {
+        background-color: #1f2937 !important; border-color: #374151 !important;
+    }
+    [data-testid="stSelectbox"] *, [data-testid="stChatInput"] textarea { color: #e2e8f0 !important; }
+    [data-testid="stChatInput"] textarea::placeholder { color: #94a3b8 !important; }
     .stSidebar { background-color: #111827 !important; border-right: 1px solid #1f2937; }
 
     .metric-card {
@@ -221,6 +311,12 @@ st.markdown("""
         background: linear-gradient(135deg, #1e40af 0%, #1d4ed8 100%) !important;
         border: 1px solid #3b82f6 !important;
     }
+    .st-key-chips button {
+        min-height: 64px; border-radius: 16px !important;
+        background: #131a2a !important; border: 1px solid #334155 !important;
+    }
+    .st-key-chips button p { font-size: 17px; }
+    .st-key-chips button:hover { background: #1e293b !important; border-color: #3b82f6 !important; }
     </style>
 """, unsafe_allow_html=True)
 
@@ -230,35 +326,30 @@ with st.sidebar:
     st.markdown("<h3 style='text-align: center; margin-bottom: 4px;'>AIVA CORE</h3>", unsafe_allow_html=True)
     st.markdown("<p style='text-align: center; color: #64748b; font-size: 12px; margin-top: 0;'>English Mentor • Groq</p>", unsafe_allow_html=True)
 
-    if st.button("＋  New Chat", use_container_width=True, type="primary"):
-        create_new_chat()
-        st.rerun()
-
-    st.markdown("")
-
-    st.session_state.level = st.select_slider(
-        "Target Level",
-        options=["A1", "A2", "B1", "B2", "C1"],
-        value=st.session_state.level,
+    st.button(
+        "🔄  Yeni Ziyaretçi · Sıfırla",
+        on_click=reset_for_new_visitor,
+        use_container_width=True,
+        type="primary",
     )
+
+    st.selectbox("Kişilik", options=list(PERSONAS), key="persona")
+    st.radio("Yanıt Tarzı", options=list(LENGTHS), key="length", horizontal=True)
+    st.select_slider("Target Level", options=["A1", "A2", "B1", "B2", "C1"], key="level")
 
     st.divider()
 
     st.markdown(f"""
     <div class="metric-card">
         📝 Words: {current['stats']['total_words']}<br>
-        ⚠️ Mistakes: {current['stats']['mistakes']}
+        💬 Messages: {len(current['messages'])}
     </div>
     """, unsafe_allow_html=True)
 
-    if st.button("↺  Reset This Chat", use_container_width=True):
-        current["messages"] = []
-        current["stats"] = {"total_words": 0, "mistakes": 0}
-        current["title"] = "New Chat"
-        reset_audio_state()
+    if st.button("＋  New Chat", use_container_width=True):
+        create_new_chat()
         st.rerun()
 
-    st.divider()
     st.markdown("##### Recent Chats")
 
     sorted_chats = sorted(
@@ -300,29 +391,43 @@ with st.sidebar:
 
 # ====================== MAIN ======================
 st.title("AIVA Intelligence")
-st.caption(f"**{current['title']}**  ·  {current['created']}  ·  Powered by Groq")
+st.caption(f"{st.session_state.persona}  ·  Ask me anything in English  ·  Powered by Groq")
 
-for m in current["messages"]:
-    with st.chat_message(m["role"]):
-        st.markdown(m["content"])
+chat_area = st.container()
+with chat_area:
+    for m in current["messages"]:
+        with st.chat_message(m["role"]):
+            st.markdown(m["content"])
 
 if st.session_state.audio_queue is not None:
     st.audio(st.session_state.audio_queue, format="audio/mp3", autoplay=True)
     st.session_state.audio_queue = None
 
-st.divider()
+with st.container(key="chips"):
+    columns = st.columns(2)
+    for i, (label, prompt) in enumerate(QUICK_PROMPTS.items()):
+        columns[i % 2].button(
+            label,
+            key=f"chip_{i}",
+            on_click=queue_prompt,
+            args=(prompt,),
+            use_container_width=True,
+        )
+
 st.caption("🎤 Sesle konuşmak için mikrofonu kullan veya aşağıdan yaz:")
 
 audio_bytes = audio_recorder(
     text="",
     icon_size="2x",
+    neutral_color="#60a5fa",
     pause_threshold=2.5,
     key="audio_recorder",
 )
 
 user_query = st.chat_input("Message AIVA...")
 
-final_text = None
+final_text = st.session_state.pending_prompt
+st.session_state.pending_prompt = None
 
 # ---------- SES → METİN (STT) ----------
 if audio_bytes is not None:
@@ -351,39 +456,29 @@ if user_query and user_query.strip():
 if final_text:
     current["messages"].append({"role": "user", "content": final_text})
 
-    system_prompt = (
-        f"You are AIVA, a professional English mentor. Adapt to {st.session_state.level} level. "
-        "Give natural and short answers without any special formatting. "
-        "If the user makes grammar/word mistakes, gently correct them briefly, "
-        "and end your response with [MISTAKES: N] where N is the count of mistakes in the user's message (0 if none)."
-    )
-
-    messages = [{"role": "system", "content": system_prompt}] + [
+    messages = [{"role": "system", "content": build_system_prompt()}] + [
         {"role": m["role"], "content": m["content"]}
         for m in current["messages"][-11:]
     ]
 
-    try:
-        with st.spinner("AIVA düşünüyor..."):
-            raw_ans = chat_completion(messages)
+    with chat_area:
+        with st.chat_message("user"):
+            st.markdown(final_text)
+        reply_box = st.chat_message("assistant")
 
-        mistake_count = 0
-        ans = raw_ans
-        if "[MISTAKES:" in raw_ans:
-            start = raw_ans.rfind("[MISTAKES:")
-            end = raw_ans.find("]", start)
-            if end != -1:
-                num_part = "".join(ch for ch in raw_ans[start:end + 1] if ch.isdigit())
-                if num_part:
-                    mistake_count = int(num_part)
-                ans = (raw_ans[:start] + raw_ans[end + 1:]).strip()
+    answered = False
+    try:
+        with reply_box:
+            placeholder = st.empty()
+            with st.spinner("AIVA düşünüyor..."):
+                ans = stream_answer(messages, placeholder)
 
         if not ans:
             raise ValueError("Model boş cevap döndürdü, tekrar dene.")
 
         current["stats"]["total_words"] += len(final_text.split())
-        current["stats"]["mistakes"] += mistake_count
         current["messages"].append({"role": "assistant", "content": ans})
+        answered = True
         if current["title"] == "New Chat":
             current["title"] = final_text[:40] + ("..." if len(final_text) > 40 else "")
 
@@ -391,8 +486,12 @@ if final_text:
         st.rerun()
 
     except Exception as e:
-        current["messages"].pop()  # cevapsız mesaj geçmişte kalmasın
         st.error(explain_error(e))
+
+    finally:
+        # Hata olursa veya yanıt yarıda kesilirse cevapsız mesaj geçmişte kalmasın
+        if not answered:
+            current["messages"].pop()
 
 # ---------- TTS ----------
 if st.session_state.pending_tts:
