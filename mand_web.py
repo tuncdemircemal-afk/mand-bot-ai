@@ -3,7 +3,6 @@ import io
 import os
 import uuid
 from datetime import datetime
-
 import groq
 import streamlit as st
 from audio_recorder_streamlit import audio_recorder
