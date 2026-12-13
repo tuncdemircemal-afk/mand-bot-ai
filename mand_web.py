@@ -15,15 +15,23 @@ st.set_page_config(page_title="AIVA | AI Mentor", page_icon="🌐", layout="wide
 # gemini-2.0-flash 1 Haziran 2026'da kapatıldı
 MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
-# Yeni anahtarını tırnakların arasına yapıştır
-GEMINI_API_KEY = "AQ.Ab8RN6LJKwRtmWBtfQcEQ9nFIPE3T7ZrCBnWf4iQh0Nck9wBWQ"
-
 
 # ====================== GEMINI CLIENT ======================
+def get_api_key():
+    # Önce st.secrets, bulunamazsa ortam değişkeni
+    try:
+        return str(st.secrets["GEMINI_API_KEY"]).strip()
+    except (KeyError, FileNotFoundError):
+        return os.getenv("GEMINI_API_KEY", "").strip()
+
+
 def get_client():
-    api_key = GEMINI_API_KEY.strip()
-    if not api_key or api_key.startswith("BURAYA"):
-        st.error("Kodun başındaki GEMINI_API_KEY satırına anahtarını yapıştır.")
+    api_key = get_api_key()
+    if not api_key:
+        st.error(
+            "GEMINI_API_KEY bulunamadı. `.streamlit/secrets.toml` dosyasına "
+            "veya Streamlit Cloud'daki Secrets bölümüne ekle."
+        )
         st.stop()
     return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30_000))
 
@@ -34,7 +42,7 @@ def explain_error(e):
         if e.code in (401, 403) or "API key" in text or "API_KEY" in text:
             return (
                 f"API anahtarı reddedildi ({e.code}). AI Studio'dan yeni bir anahtar "
-                f"oluşturup koddaki GEMINI_API_KEY satırına yapıştır, sonra uygulamayı yeniden başlat.\n\n{text}"
+                f"oluşturup secrets'a (GEMINI_API_KEY) yaz, sonra uygulamayı yeniden başlat.\n\n{text}"
             )
         if e.code == 404:
             return f"Model bulunamadı: {MODEL_NAME}\n\n{text}"
@@ -56,7 +64,6 @@ def init_session_state():
     for name, value in defaults.items():
         if name not in st.session_state:
             st.session_state[name] = value
-
 
 def reset_audio_state():
     # last_audio_hash bilerek korunuyor: yoksa eski ses kaydı tekrar gönderilir
