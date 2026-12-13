@@ -39,7 +39,57 @@ QUICK_PROMPTS = {
 }
 
 
-def build_system_prompt():
+# ====================== ROLEPLAY SENARYOLARI ======================
+# kimlik: (buton etiketi, yapay zekanın karakteri, sahne, ziyaretçinin hedefi)
+SCENARIOS = {
+    "seat": ("✈️ Koltuğumda biri oturuyor", "a passenger who is sitting in the visitor's seat and believes it is theirs",
+             "Boarding a plane.", "politely get their seat back"),
+    "hotel": ("🏨 Otelde oda değişikliği", "a hotel receptionist",
+              "The front desk of a busy hotel.", "check a reservation or ask for a different room"),
+    "food": ("🍝 Yanlış gelen yemek", "a waiter who has just brought the wrong dish",
+             "A table in a restaurant.", "politely but clearly get the right dish"),
+    "directions": ("🗺️ Yurt dışında kayboldum", "a friendly local passer-by",
+                   "A street in a city the visitor does not know.", "ask for directions and understand them"),
+    "interview": ("💼 İş görüşmesi: ilk 30 saniye", "an interviewer for an internship",
+                  "A job interview that is just starting.", "introduce themselves briefly and confidently"),
+    "late": ("⏰ Geç kaldım, özür diliyorum", "a colleague who has been waiting for 20 minutes",
+             "A meeting that started without the visitor.", "apologize and get things back on track"),
+    "return": ("📦 Bozuk ürün iadesi", "a shop assistant who first asks for details and the receipt",
+               "The returns desk of an electronics shop.", "get a refund or an exchange for a faulty product"),
+    "smalltalk": ("🤝 Etkinlikte sohbet başlatma", "another guest standing alone near an exhibition stand",
+                  "A technology exhibition.", "start and keep up a friendly conversation"),
+    "budget": ("💸 Pahalı teklifi reddetme", "a friend who is excited about an expensive weekend trip",
+               "Two friends making plans at a cafe.", "say no kindly without hurting the friend"),
+    "baggage": ("🧳 Bagaj / check-in sorunu", "an airline agent at the check-in desk",
+                "An airport, with a problem with the visitor's bag or booking.", "solve the problem before the flight leaves"),
+    "angry": ("😤 Sinirli müşteri", "an upset but never abusive customer whose order is very late",
+              "A customer service counter where the visitor works.", "stay calm and offer a solution"),
+    "pitch": ("🚀 Projemi 30 saniyede savun", "a curious but sceptical investor",
+              "A short pitch at a startup event.", "present their idea persuasively and answer a tough question"),
+    "doctor": ("🩺 Eczanede derdimi anlatma", "a pharmacist who asks simple questions and suggests seeing a doctor when needed",
+               "A pharmacy abroad; the visitor has a mild cold.", "describe how they feel and understand the advice"),
+    "taxi": ("🚕 Takside rota ve ücret", "a chatty taxi driver",
+             "A taxi outside a train station.", "give the destination and agree on the route and fare"),
+}
+
+ROLEPLAY_KICKOFF = "Start the scene now."
+
+
+def build_system_prompt(scenario=None):
+    if scenario:
+        _, character, scene, goal = SCENARIOS[scenario]
+        return (
+            "You are running an English speaking roleplay with a visitor at an exhibition. "
+            f"You play {character}. Scene: {scene} The visitor's goal is to {goal}. "
+            f"Use English suited to a {st.session_state.level} learner. "
+            "In your first message only, set the scene in one short sentence written in italics, "
+            "then say your first line in character. After that, reply only as your character, "
+            "in 1 to 3 short sentences, react naturally to what the visitor says and never speak for them. "
+            "Stay in character and keep it realistic and family-friendly. "
+            "Never correct, point out or comment on the visitor's grammar, spelling or word choice. "
+            "If their meaning is unclear, ask again the way your character would. "
+            "When the goal is reached, close the scene warmly."
+        )
     return (
         "You are AIVA, an AI English mentor meeting visitors at an exhibition. "
         f"{PERSONAS[st.session_state.persona]} "
@@ -207,6 +257,8 @@ def init_session_state():
         "pending_tts": None,
         "pending_prompt": None,
         "key_index": 0,
+        "pending_start": False,
+        "show_scenarios": False,
         **DEFAULT_SETTINGS,
     }
     for name, value in defaults.items():
@@ -224,7 +276,7 @@ def create_new_chat():
     st.session_state.chats[chat_id] = {
         "title": "New Chat",
         "messages": [],
-        "stats": {"total_words": 0},
+        "scenario": None,
         "created": datetime.now().strftime("%d.%m %H:%M"),
     }
     st.session_state.current_chat_id = chat_id
@@ -236,6 +288,8 @@ def reset_for_new_visitor():
     # Önceki ziyaretçiden hiçbir sohbet kalmaz, ayarlar varsayılana döner
     st.session_state.chats = {}
     st.session_state.pending_prompt = None
+    st.session_state.pending_start = False
+    st.session_state.show_scenarios = False
     for name, value in DEFAULT_SETTINGS.items():
         st.session_state[name] = value
     create_new_chat()
@@ -243,6 +297,40 @@ def reset_for_new_visitor():
 
 def queue_prompt(text):
     st.session_state.pending_prompt = text
+
+
+def toggle_scenarios():
+    st.session_state.show_scenarios = not st.session_state.show_scenarios
+
+
+def start_scenario(scenario):
+    # Boş sohbet varsa onu kullan; yoksa mevcut sohbeti bozmadan yenisini aç
+    chat = st.session_state.chats.get(st.session_state.current_chat_id)
+    if chat is None or chat["messages"]:
+        create_new_chat()
+        chat = st.session_state.chats[st.session_state.current_chat_id]
+    chat["scenario"] = scenario
+    chat["title"] = SCENARIOS[scenario][0]
+    reset_audio_state()
+    st.session_state.show_scenarios = False
+    st.session_state.pending_start = True
+
+
+def restart_scenario():
+    chat = st.session_state.chats[st.session_state.current_chat_id]
+    chat["messages"] = []
+    reset_audio_state()
+    st.session_state.pending_start = True
+
+
+def back_to_free_chat():
+    free = [cid for cid, c in st.session_state.chats.items() if not c["scenario"]]
+    if free:
+        st.session_state.current_chat_id = free[-1]
+        reset_audio_state()
+    else:
+        create_new_chat()
+    st.session_state.show_scenarios = False
 
 
 init_session_state()
@@ -262,7 +350,6 @@ st.markdown("""
     [data-testid="stChatMessage"] { background: #131a2a; border-radius: 14px; padding: 14px 16px; }
     [data-testid="stChatMessage"] p { font-size: 18px; line-height: 1.6; }
     [data-testid="stBottom"] > div { background: #0b0f19; }
-    .stApp .metric-card { color: #e2e8f0; }
     iframe[title*="audio_recorder"] {
         color-scheme: normal; width: 44px !important; border-radius: 12px;
     }
@@ -273,13 +360,6 @@ st.markdown("""
     [data-testid="stSelectbox"] *, [data-testid="stChatInput"] textarea { color: #e2e8f0 !important; }
     [data-testid="stChatInput"] textarea::placeholder { color: #94a3b8 !important; }
     .stSidebar { background-color: #111827 !important; border-right: 1px solid #1f2937; }
-
-    .metric-card {
-        background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
-        padding: 14px 16px; border-radius: 12px;
-        border: 1px solid #3b82f6; margin-bottom: 12px;
-        font-size: 14px;
-    }
 
     .aiva-avatar {
         width: 58px; height: 58px;
@@ -317,6 +397,15 @@ st.markdown("""
     }
     .st-key-chips button p { font-size: 17px; }
     .st-key-chips button:hover { background: #1e293b !important; border-color: #3b82f6 !important; }
+    .st-key-scenarios button, .st-key-modebar button {
+        min-height: 56px; border-radius: 14px !important;
+        background: #131a2a !important; border: 1px solid #334155 !important;
+        color: #e2e8f0 !important; touch-action: manipulation;
+    }
+    .st-key-scenarios button p, .st-key-modebar button p { font-size: 16px; }
+    .st-key-scenarios button:hover, .st-key-modebar button:hover {
+        background: #1e293b !important; border-color: #3b82f6 !important;
+    }
     </style>
 """, unsafe_allow_html=True)
 
@@ -359,13 +448,6 @@ with st.sidebar:
     st.select_slider("Target Level", options=["A1", "A2", "B1", "B2", "C1"], key="level")
 
     st.divider()
-
-    st.markdown(f"""
-    <div class="metric-card">
-        📝 Words: {current['stats']['total_words']}<br>
-        💬 Messages: {len(current['messages'])}
-    </div>
-    """, unsafe_allow_html=True)
 
     if st.button("＋  New Chat", use_container_width=True):
         create_new_chat()
@@ -412,7 +494,34 @@ with st.sidebar:
 
 # ====================== MAIN ======================
 st.title("AIVA Intelligence")
-st.caption(f"{st.session_state.persona}  ·  Ask me anything in English  ·  Powered by Groq")
+scenario = current["scenario"]
+if scenario:
+    st.caption(f"🎭 Roleplay: **{SCENARIOS[scenario][0]}**  ·  Reply in English  ·  Powered by Groq")
+else:
+    st.caption(f"{st.session_state.persona}  ·  Ask me anything in English  ·  Powered by Groq")
+
+with st.container(key="modebar"):
+    columns = st.columns(3 if scenario else 1)
+    columns[0].button(
+        "✖  Senaryoları Kapat" if st.session_state.show_scenarios else "🎭  Senaryolar",
+        on_click=toggle_scenarios,
+        use_container_width=True,
+    )
+    if scenario:
+        columns[1].button("↺  Baştan Başlat", on_click=restart_scenario, use_container_width=True)
+        columns[2].button("💬  Serbest Sohbet", on_click=back_to_free_chat, use_container_width=True)
+
+if st.session_state.show_scenarios:
+    with st.container(key="scenarios"):
+        columns = st.columns(2)
+        for i, (key, item) in enumerate(SCENARIOS.items()):
+            columns[i % 2].button(
+                item[0],
+                key=f"scenario_{key}",
+                on_click=start_scenario,
+                args=(key,),
+                use_container_width=True,
+            )
 
 chat_area = st.container()
 with chat_area:
@@ -424,16 +533,20 @@ if st.session_state.audio_queue is not None:
     st.audio(st.session_state.audio_queue, format="audio/mp3", autoplay=True)
     st.session_state.audio_queue = None
 
-with st.container(key="chips"):
-    columns = st.columns(2)
-    for i, (label, prompt) in enumerate(QUICK_PROMPTS.items()):
-        columns[i % 2].button(
-            label,
-            key=f"chip_{i}",
-            on_click=queue_prompt,
-            args=(prompt,),
-            use_container_width=True,
-        )
+if not scenario and not st.session_state.show_scenarios:
+    with st.container(key="chips"):
+        columns = st.columns(2)
+        for i, (label, prompt) in enumerate(QUICK_PROMPTS.items()):
+            columns[i % 2].button(
+                label,
+                key=f"chip_{i}",
+                on_click=queue_prompt,
+                args=(prompt,),
+                use_container_width=True,
+            )
+elif scenario and not current["messages"]:
+    with st.container(key="scenarios_start"):
+        st.button("▶  Senaryoyu Başlat", on_click=restart_scenario, type="primary", use_container_width=True)
 
 st.caption("🎤 Sesle konuşmak için mikrofonu kullan veya aşağıdan yaz:")
 
@@ -449,6 +562,8 @@ user_query = st.chat_input("Message AIVA...")
 
 final_text = st.session_state.pending_prompt
 st.session_state.pending_prompt = None
+start_scene = st.session_state.pending_start and scenario is not None
+st.session_state.pending_start = False
 
 # ---------- SES → METİN (STT) ----------
 if audio_bytes is not None:
@@ -474,17 +589,22 @@ if user_query and user_query.strip():
     final_text = user_query.strip()
 
 # ---------- LLM CEVABI ----------
-if final_text:
-    current["messages"].append({"role": "user", "content": final_text})
+if final_text or start_scene:
+    if final_text:
+        current["messages"].append({"role": "user", "content": final_text})
 
-    messages = [{"role": "system", "content": build_system_prompt()}] + [
+    messages = [{"role": "system", "content": build_system_prompt(scenario)}]
+    if scenario:
+        messages.append({"role": "user", "content": ROLEPLAY_KICKOFF})
+    messages += [
         {"role": m["role"], "content": m["content"]}
         for m in current["messages"][-11:]
     ]
 
     with chat_area:
-        with st.chat_message("user"):
-            st.markdown(final_text)
+        if final_text:
+            with st.chat_message("user"):
+                st.markdown(final_text)
         reply_box = st.chat_message("assistant")
 
     answered = False
@@ -497,10 +617,9 @@ if final_text:
         if not ans:
             raise ValueError("Model boş cevap döndürdü, tekrar dene.")
 
-        current["stats"]["total_words"] += len(final_text.split())
         current["messages"].append({"role": "assistant", "content": ans})
         answered = True
-        if current["title"] == "New Chat":
+        if current["title"] == "New Chat" and final_text:
             current["title"] = final_text[:40] + ("..." if len(final_text) > 40 else "")
 
         st.session_state.pending_tts = ans
@@ -511,14 +630,14 @@ if final_text:
 
     finally:
         # Hata olursa veya yanıt yarıda kesilirse cevapsız mesaj geçmişte kalmasın
-        if not answered:
+        if not answered and final_text:
             current["messages"].pop()
 
 # ---------- TTS ----------
 if st.session_state.pending_tts:
     try:
         mp3_fp = io.BytesIO()
-        gTTS(text=st.session_state.pending_tts, lang="en").write_to_fp(mp3_fp)
+        gTTS(text=st.session_state.pending_tts.replace("*", ""), lang="en").write_to_fp(mp3_fp)
         st.session_state.audio_queue = mp3_fp.getvalue()
     except Exception:
         st.session_state.audio_queue = None
