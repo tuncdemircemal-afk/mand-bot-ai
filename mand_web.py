@@ -418,14 +418,22 @@ if st.query_params.get("mic") == "1":
         if (!window.isSecureContext) notes.push("⚠️ Bağlantı https değil, mikrofon çalışmaz.");
         let framed = false;
         try { framed = window.self !== window.top; } catch (e) { framed = true; }
-        if (framed) notes.push("ℹ️ Sayfa bir çerçeve içinde açık.");
+        if (framed) {
+            notes.push("ℹ️ Sayfa bir çerçeve içinde açık, mikrofon izni engellenebilir. Düğmeyle çerçevesiz aç:");
+            const link = document.createElement("a");
+            link.href = window.location.href; link.target = "_blank"; link.rel = "noopener";
+            link.textContent = "🔓 Mikrofonu çalıştırmak için tam sayfada aç";
+            link.style.cssText = "display:block;margin:10px 0 4px;padding:16px;border-radius:14px;background:#15803d;" +
+                "color:#fff;font-size:20px;font-weight:700;text-align:center;text-decoration:none;";
+            el.dataset.link = "1"; el.appendChild(link);
+        }
         try {
             const perm = await navigator.permissions.query({ name: "microphone" });
             if (perm.state === "denied") {
                 notes.push("🚫 Mikrofon izni kapalı. iPhone: adres çubuğundaki aA → Web Sitesi Ayarları → Mikrofon → İzin Ver, sonra sayfayı yenile.");
             }
         } catch (e) { /* Safari bu sorguyu desteklemeyebilir */ }
-        el.textContent = notes.join(" ");
+        el.prepend(document.createTextNode(notes.join(" ")));
     })();
     </script>
     """, unsafe_allow_javascript=True)
