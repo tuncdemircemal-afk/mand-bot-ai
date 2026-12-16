@@ -188,12 +188,12 @@ def explain_error(e):
     return f"Beklenmeyen bir hata oluştu ({type(e).__name__})."
 
 
-def transcribe(audio_bytes):
+def transcribe(audio_bytes, language="en"):
     result = call_with_rotation(
         lambda client: client.audio.transcriptions.create(
             file=("audio.wav", audio_bytes),
             model=STT_MODEL_NAME,
-            language="en",
+            language=language,
             temperature=0.0,
             response_format="verbose_json",
         )
@@ -201,11 +201,13 @@ def transcribe(audio_bytes):
     # Whisper sessizlikte metin uydurabilir; "konuşma yok" görünen parçaları at
     segments = getattr(result, "segments", None)
     if segments:
-        return "".join(
-            s["text"]
-            for s in segments
-            if not (s.get("no_speech_prob", 0) > 0.6 and s.get("avg_logprob", 0) < -1.0)
-        ).strip()
+        parts = []
+        for seg in segments:
+            seg = seg if isinstance(seg, dict) else vars(seg)
+            if seg.get("no_speech_prob", 0) > 0.6 and seg.get("avg_logprob", 0) < -1.0:
+                continue
+            parts.append(seg.get("text", ""))
+        return "".join(parts).strip()
     return (result.text or "").strip()
 
 
@@ -257,16 +259,17 @@ def get_mailbox():
     return {"id": 0, "text": "", "lock": threading.Lock()}
 
 
-def push_remote():
-    # Telefondaki gizli alana düşen metni ortak kutuya yazar
-    text = (st.session_state.mic_bridge or "").strip()
-    st.session_state.mic_bridge = ""
-    if text:
-        box = get_mailbox()
-        with box["lock"]:
-            box["id"] = time.time_ns()
-            box["text"] = text[:500]
-        st.session_state.mic_last_sent = text[:500]
+def push_remote(text):
+    # Telefonda tanınan metni ortak kutuya yazar; tablet bir sonraki yoklamada yakalar
+    text = (text or "").strip()
+    if not text:
+        return False
+    box = get_mailbox()
+    with box["lock"]:
+        box["id"] = time.time_ns()
+        box["text"] = text[:500]
+    st.session_state.mic_last_sent = text[:500]
+    return True
 
 
 @st.fragment(run_every=1.5)
@@ -378,115 +381,48 @@ if st.query_params.get("mic") == "1":
     .stApp { background-color: #0b0f19; color: #e2e8f0; }
     header[data-testid="stHeader"], [data-testid="stSidebar"], [data-testid="stExpandSidebarButton"],
     [data-testid="stToolbar"], footer { display: none !important; }
-    .block-container { max-width: 520px; padding: 1.2rem 1rem 2rem; }
-    .st-key-mic_bridge { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
-    .mic-wrap { display: flex; flex-direction: column; align-items: center; gap: 18px; text-align: center; }
-    .mic-wrap h1 { font-size: 1.8rem; margin: 0; color: #f8fafc; }
-    .mic-lang { display: flex; gap: 10px; }
-    .mic-lang button { min-width: 84px; min-height: 52px; font-size: 20px; font-weight: 700; border-radius: 14px;
-        border: 1px solid #334155; background: #131a2a; color: #e2e8f0; touch-action: manipulation; }
-    .mic-lang button.on { background: #1d4ed8; border-color: #3b82f6; }
-    #aiva-mic-btn { width: min(78vw, 340px); height: min(78vw, 340px); border-radius: 50%; border: 6px solid #3b82f6;
-        background: radial-gradient(circle, #3b82f6 0%, #1d4ed8 100%); color: #fff; font-size: 30px; font-weight: 800;
-        line-height: 1.3; box-shadow: 0 0 40px rgba(59,130,246,.5); touch-action: manipulation; cursor: pointer; }
-    #aiva-mic-btn.live { background: radial-gradient(circle, #ef4444 0%, #b91c1c 100%); border-color: #fca5a5;
-        box-shadow: 0 0 50px rgba(239,68,68,.6); }
-    #aiva-mic-status { min-height: 4.2em; font-size: 22px; line-height: 1.4; color: #e2e8f0; word-break: break-word; }
-    .mic-actions { display: flex; gap: 12px; }
-    .mic-actions button { min-width: 140px; min-height: 58px; font-size: 20px; font-weight: 700; border-radius: 14px;
-        border: 1px solid #334155; background: #131a2a; color: #e2e8f0; touch-action: manipulation; }
-    #aiva-mic-send { background: #15803d; border-color: #22c55e; }
+    .block-container { max-width: 520px; padding: 1.5rem 1rem 2rem; }
+    .stApp h1, .stApp p, .stApp label { color: #e2e8f0; }
+    .mic-title { text-align: center; font-size: 1.9rem; font-weight: 800; margin: 0 0 4px; color: #f8fafc; }
+    .mic-sub { text-align: center; font-size: 1.1rem; color: #93c5fd; margin: 0 0 14px; }
+    [data-testid="stAudioInput"] > div { min-height: 150px; border-radius: 24px; padding: 0 22px; }
+    [data-testid="stAudioInput"] button { min-width: 84px; min-height: 84px; }
+    [data-testid="stAudioInput"] button svg { width: 52px; height: 52px; }
+    [data-testid="stAudioInput"] span { font-size: 28px; }
+    [data-testid="stAudioInput"] label p, [data-testid="stAudioInput"] + div p { font-size: 20px; }
+    [data-testid="stRadio"] [role="radiogroup"] { justify-content: center; gap: 12px; }
+    [data-testid="stRadio"] label { min-height: 56px; padding: 0 22px; font-size: 22px; font-weight: 700;
+        border: 1px solid #334155; border-radius: 14px; background: #131a2a; }
+    [data-testid="stRadio"] label:has(input:checked) { background: #1d4ed8; border-color: #3b82f6; }
+    [data-testid="stRadio"] label p { font-size: 22px; }
+    [data-testid="stAlert"] p { color: #0f172a !important; font-size: 20px; }
     </style>""", unsafe_allow_html=True)
+    st.markdown('<div class="mic-title">🎙️ Uzaktan Mikrofon</div>'
+                '<div class="mic-sub">Kaydı başlat, konuş, durdur. Tablete otomatik gider.</div>',
+                unsafe_allow_html=True)
 
-    st.text_input("mic_bridge", key="mic_bridge", on_change=push_remote, label_visibility="collapsed")
-    st.markdown(
-        '<div class="mic-wrap"><h1>🎙️ Uzaktan Mikrofon</h1>'
-        '<div class="mic-lang"><button type="button" data-lang="en-US" class="on">EN</button>'
-        '<button type="button" data-lang="tr-TR">TR</button></div>'
-        '<button type="button" id="aiva-mic-btn">🎙️<br>KONUŞ</button>'
-        '<div id="aiva-mic-status">Basıp konuş, tekrar basınca bitir.</div>'
-        '<div class="mic-actions" id="aiva-mic-actions" style="display:none">'
-        '<button type="button" id="aiva-mic-send">✅ Gönder</button>'
-        '<button type="button" id="aiva-mic-cancel">✖ İptal</button></div></div>',
-        unsafe_allow_html=True,
-    )
-    if st.session_state.get("mic_last_sent"):
-        st.caption(f"Son gönderilen: {st.session_state.mic_last_sent}")
+    st.session_state.setdefault("mic_n", 0)
+    flash = st.session_state.pop("mic_flash", None)
+    if flash:
+        (st.success if flash[0] == "ok" else st.warning)(flash[1])
 
-    st.html("""
-    <script>
-    (() => {
-        if (window.aivaMicInit) return;
-        window.aivaMicInit = true;
-        const $ = (id) => document.getElementById(id);
-        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-        let lang = "en-US", rec = null, listening = false, finalText = "", timer = null;
+    mic_lang = st.radio("Dil", ["EN", "TR"], horizontal=True, key="mic_lang", label_visibility="collapsed")
+    # Her gönderimden sonra anahtar değişir: bileşen sıfırlanır ve yeni kayda hazır olur
+    recording = st.audio_input("Konuşmak için mikrofona bas", key=f"mic_audio_{st.session_state.mic_n}")
 
-        const status = (t) => { const el = $("aiva-mic-status"); if (el) el.textContent = t; };
-        const actions = (show) => { const el = $("aiva-mic-actions"); if (el) el.style.display = show ? "flex" : "none"; };
-        const setLive = (on) => {
-            listening = on;
-            const b = $("aiva-mic-btn");
-            if (b) { b.classList.toggle("live", on); b.innerText = on ? "🔴\\nDİNLİYORUM" : "🎙️\\nKONUŞ"; }
-        };
-
-        function send(text) {
-            clearTimeout(timer);
-            text = (text || "").trim();
-            const input = document.querySelector(".st-key-mic_bridge input");
-            if (!text || !input) { status("Gönderilemedi, sayfayı yenile."); return false; }
-            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-            setter.call(input, text);
-            input.dispatchEvent(new Event("input", { bubbles: true }));
-            input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
-            status("✅ Gönderildi: " + text);
-            actions(false);
-            finalText = "";
-            return true;
-        }
-        window.aivaMicSend = send;
-
-        function finish() {
-            setLive(false);
-            const text = finalText.trim();
-            if (!text) { status("Ses duyulmadı, tekrar dene."); actions(false); return; }
-            status("“" + text + "”  — 1.5 sn sonra gönderilecek");
-            actions(true);
-            timer = setTimeout(() => send(text), 1500);
-        }
-
-        function start() {
-            if (!SR) { status("Bu tarayıcı ses tanımayı desteklemiyor. Android'de Chrome, iPhone'da Safari kullan."); return; }
-            clearTimeout(timer); actions(false); finalText = "";
-            rec = new SR();
-            rec.lang = lang; rec.interimResults = true; rec.continuous = false;
-            rec.onresult = (e) => {
-                let fin = "", interim = "";
-                for (let i = 0; i < e.results.length; i++) {
-                    (e.results[i].isFinal ? (fin += e.results[i][0].transcript) : (interim += e.results[i][0].transcript));
-                }
-                finalText = fin || interim;
-                status(finalText);
-            };
-            rec.onerror = (e) => { setLive(false); status(e.error === "not-allowed" ? "Mikrofon izni verilmedi." : "Hata: " + e.error); };
-            rec.onend = () => { if (listening) finish(); };
-            try { rec.start(); setLive(true); status("Dinliyorum…"); } catch (err) { status("Mikrofon başlatılamadı."); }
-        }
-
-        document.addEventListener("click", (ev) => {
-            const t = ev.target.closest("button");
-            if (!t) return;
-            if (t.id === "aiva-mic-btn") { listening ? rec.stop() : start(); }
-            else if (t.id === "aiva-mic-send") { send(finalText); }
-            else if (t.id === "aiva-mic-cancel") { clearTimeout(timer); finalText = ""; actions(false); status("İptal edildi."); }
-            else if (t.dataset.lang) {
-                lang = t.dataset.lang;
-                document.querySelectorAll(".mic-lang button").forEach((b) => b.classList.toggle("on", b === t));
-            }
-        });
-    })();
-    </script>
-    """, unsafe_allow_javascript=True)
+    if recording is not None:
+        try:
+            with st.spinner("Sesin yazıya çevriliyor..."):
+                text = transcribe(recording.getvalue(), "tr" if mic_lang == "TR" else "en")
+        except Exception as e:
+            st.error(explain_error(e))
+            st.stop()
+        if push_remote(text):
+            st.session_state.mic_flash = ("ok", f"✅ Gönderildi: {text}")
+        else:
+            st.session_state.mic_flash = ("warn", "Ses algılanamadı veya çok kısa, tekrar dene.")
+        st.session_state.mic_n += 1
+        st.rerun()
     st.stop()
 
 if st.session_state.current_chat_id not in st.session_state.chats:
