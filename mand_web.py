@@ -346,7 +346,8 @@ st.markdown("""
     .stApp { background-color: #0b0f19; color: #e2e8f0; }
     .stApp h1, .stApp h3, .stApp h5, .stApp p, .stApp li, .stApp label { color: #e2e8f0; }
     header[data-testid="stHeader"] { background: transparent; }
-    .block-container { max-width: 860px; padding-top: 3rem; }
+    .block-container { max-width: 860px; padding-top: 3rem; padding-bottom: 6rem; }
+    [data-testid="stBottom"] { padding-bottom: 0.6rem; }
     [data-testid="stChatMessage"] { background: #131a2a; border-radius: 14px; padding: 14px 16px; }
     [data-testid="stChatMessage"] p { font-size: 18px; line-height: 1.6; }
     [data-testid="stBottom"] > div { background: #0b0f19; }
