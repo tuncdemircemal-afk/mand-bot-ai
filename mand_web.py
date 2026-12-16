@@ -395,20 +395,65 @@ if st.query_params.get("mic") == "1":
         border: 1px solid #334155; border-radius: 14px; background: #131a2a; }
     [data-testid="stRadio"] label:has(input:checked) { background: #1d4ed8; border-color: #3b82f6; }
     [data-testid="stRadio"] label p { font-size: 22px; }
+    .mic-diag { font-size: 16px; line-height: 1.45; color: #fbbf24; margin: 4px 0 8px; }
+    [data-testid="stTextArea"] textarea { font-size: 20px; background: #1f2937; color: #e2e8f0; }
+    [data-testid="stForm"] { border: 1px solid #334155; border-radius: 16px; }
+    [data-testid="stForm"] button { min-height: 58px; font-size: 20px; font-weight: 700;
+        background: #1d4ed8 !important; color: #fff !important; border: 1px solid #3b82f6 !important; }
+    [data-testid="stForm"] button p { font-size: 20px; color: #fff; }
+    [data-testid="stTextArea"] textarea::placeholder { color: #94a3b8; }
+    [data-testid="stTextArea"] label p { font-size: 18px; }
     [data-testid="stAlert"] p { color: #0f172a !important; font-size: 20px; }
     </style>""", unsafe_allow_html=True)
     st.markdown('<div class="mic-title">🎙️ Uzaktan Mikrofon</div>'
                 '<div class="mic-sub">Kaydı başlat, konuş, durdur. Tablete otomatik gider.</div>',
                 unsafe_allow_html=True)
 
+    st.html("""
+    <script>
+    (async () => {
+        const el = document.getElementById("aiva-diag");
+        if (!el) return;
+        const notes = [];
+        if (!window.isSecureContext) notes.push("⚠️ Bağlantı https değil, mikrofon çalışmaz.");
+        let framed = false;
+        try { framed = window.self !== window.top; } catch (e) { framed = true; }
+        if (framed) notes.push("ℹ️ Sayfa bir çerçeve içinde açık.");
+        try {
+            const perm = await navigator.permissions.query({ name: "microphone" });
+            if (perm.state === "denied") {
+                notes.push("🚫 Mikrofon izni kapalı. iPhone: adres çubuğundaki aA → Web Sitesi Ayarları → Mikrofon → İzin Ver, sonra sayfayı yenile.");
+            }
+        } catch (e) { /* Safari bu sorguyu desteklemeyebilir */ }
+        el.textContent = notes.join(" ");
+    })();
+    </script>
+    """, unsafe_allow_javascript=True)
+
     st.session_state.setdefault("mic_n", 0)
     flash = st.session_state.pop("mic_flash", None)
     if flash:
         (st.success if flash[0] == "ok" else st.warning)(flash[1])
 
+    st.markdown('<div id="aiva-diag" class="mic-diag"></div>', unsafe_allow_html=True)
     mic_lang = st.radio("Dil", ["EN", "TR"], horizontal=True, key="mic_lang", label_visibility="collapsed")
     # Her gönderimden sonra anahtar değişir: bileşen sıfırlanır ve yeni kayda hazır olur
     recording = st.audio_input("Konuşmak için mikrofona bas", key=f"mic_audio_{st.session_state.mic_n}")
+
+    # Yedek yol: mikrofon izni hiç gerekmez. iPhone klavyesindeki 🎤 dikte düğmesi de çalışır.
+    with st.form("mic_text_form", clear_on_submit=True):
+        typed = st.text_area(
+            "✍️ Mikrofon açılmıyorsa: yaz veya klavyedeki 🎤 ile dikte et",
+            height=110,
+            placeholder="Buraya yaz, sonra Gönder'e bas",
+        )
+        sent = st.form_submit_button("📨  Gönder", use_container_width=True, type="primary")
+    if sent:
+        if push_remote(typed):
+            st.session_state.mic_flash = ("ok", f"✅ Gönderildi: {typed.strip()}")
+        else:
+            st.session_state.mic_flash = ("warn", "Metin boş, bir şey yaz.")
+        st.rerun()
 
     if recording is not None:
         try:
