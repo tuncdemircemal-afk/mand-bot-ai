@@ -346,7 +346,7 @@ st.markdown("""
     .stApp { background-color: #0b0f19; color: #e2e8f0; }
     .stApp h1, .stApp h3, .stApp h5, .stApp p, .stApp li, .stApp label { color: #e2e8f0; }
     header[data-testid="stHeader"] { background: transparent; }
-    .block-container { max-width: 860px; padding-top: 3rem; padding-bottom: 6rem; }
+    .block-container { max-width: 860px; padding-top: 4.5rem; padding-bottom: 6rem; }
     [data-testid="stBottom"] { padding-bottom: 0.6rem; }
     [data-testid="stChatMessage"] { background: #131a2a; border-radius: 14px; padding: 14px 16px; }
     [data-testid="stChatMessage"] p { font-size: 18px; line-height: 1.6; }
@@ -427,6 +427,26 @@ st.html("""
             attributes: true, attributeFilter: ["inputmode", "readonly"],
         });
         lock();
+    })();
+    </script>
+    <script>
+    (() => {
+        // Tablette Streamlit'in küçük oku görünmezse: her zaman görünen büyük menü butonu
+        if (document.getElementById("aiva-menu-btn")) return;
+        const btn = document.createElement("button");
+        btn.id = "aiva-menu-btn";
+        btn.type = "button";
+        btn.textContent = "☰";
+        btn.setAttribute("aria-label", "Menüyü aç / kapat");
+        btn.style.cssText = "position:fixed;top:12px;left:12px;z-index:1000002;width:56px;height:56px;" +
+            "border-radius:16px;border:1px solid #3b82f6;background:#1d4ed8;color:#fff;font-size:28px;" +
+            "line-height:1;cursor:pointer;touch-action:manipulation;box-shadow:0 4px 14px rgba(0,0,0,.45);";
+        btn.addEventListener("click", () => {
+            const close = document.querySelector('[data-testid="stSidebarCollapseButton"] button');
+            const open = document.querySelector('[data-testid="stExpandSidebarButton"]');
+            (close || open)?.click();
+        });
+        document.body.appendChild(btn);
     })();
     </script>
 """, unsafe_allow_javascript=True)
